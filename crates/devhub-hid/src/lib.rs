@@ -20,6 +20,10 @@ use std::sync::{Arc, Mutex};
 /// ATK 系ドライバ。診断 example (atkread) からも使うので公開。
 #[doc(hidden)]
 pub mod atk;
+/// Logicool G600 ドライバ (独自 feature report)。
+// ドライバ本体を繋ぐまでは codec をテストからだけ使う。
+#[allow(dead_code)]
+mod g600;
 /// Logicool HID++ 2.0 ドライバ。
 mod hidpp;
 #[doc(hidden)]
