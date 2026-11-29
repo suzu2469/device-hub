@@ -232,6 +232,15 @@ fn probe(dev: &hidapi::HidDevice, idx: u8) {
         println!("  xrate list: {:?}", req(dev, idx, f, 1, &[]).map(|r| hex(&r[..8])));
         println!("  xrate now: {:?}", req(dev, idx, f, 2, &[]).map(|r| hex(&r[..8])));
     }
+    if let Some(f) = find(0x8070) {
+        // getInfo → [zone_count, nv_caps BE, ext_caps BE]、getZoneInfo(z) → [index, location BE, 効果数, …]
+        let info = req(dev, idx, f, 0, &[]);
+        println!("  led info: {:?}", info.as_ref().map(|r| hex(&r[..5])));
+        let zones = info.map(|r| r[0]).unwrap_or(0);
+        for z in 0..zones {
+            println!("  led zone {z}: {:?}", req(dev, idx, f, 1, &[z]).map(|r| hex(&r[..6])));
+        }
+    }
     if let Some(f) = find(0x8100) {
         let desc = req(dev, idx, f, 0, &[]);
         println!("  profiles desc: {:?}", desc.as_ref().map(|r| hex(r)));
