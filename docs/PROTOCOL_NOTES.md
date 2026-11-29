@@ -1109,7 +1109,7 @@ get/set は cmd が +0x80/同一値の関係。`devID` はプロファイル番�
 
 Web 版は無い (公式は常駐アプリ G HUB)。プロトコルは公開仕様の断片と
 **libratbag** (`src/hidpp20.c`、MIT — オンボードプロファイルのレイアウト) / Solaar を参考にし、
-G Pro Wireless の実機で**読み取りだけ**確かめた (2026-11-29)。ドライバは
+G Pro Wireless の実機で読み取りと書き込みの往復を確かめた (2026-11-29、§6.6)。ドライバは
 `crates/devhub-hid/src/hidpp/` (`link.rs` 通信 / `profile.rs` 純粋なコーデック / `mod.rs` ドライバ)。
 生プローブ `examples/hidppprobe.rs`、ドライバ経路の確認 `examples/hidppread.rs`。
 
@@ -1126,7 +1126,10 @@ G Pro Wireless の実機で**読み取りだけ**確かめた (2026-11-29)。ド
 - **応答は同じコレクションを開いている全ハンドルに届く** (G HUB も常時開いている)。応答は
   device index + feature index + `fn|sw` で照合し、通知 (sw 0) や他アプリの応答は読み捨てる。
   送る前に溜まった入力を捨てる (タイムアウトした前回要求の遅れた応答を、同じ fn の次の要求の応答と取り違えない)。
-- 600 ms で応答が無ければ 1 回だけ送り直す。受信機の先が寝ているとタイムアウト → `asleep`。
+- 600 ms で応答が無ければ 1 回だけ送り直す (読み取りと設定値の上書きだけ)。memoryAddrWrite / memoryWrite /
+  memoryWriteEnd は**送り直さない** — memoryWrite は受理ごとに書き込み位置が進むので、応答だけ失われたときに
+  送り直すと 16 B ずれて書かれる。受信機の先が寝ているとタイムアウト → `asleep`
+  (G Pro Wireless は数分触らないと ping も返さなくなる — 実機確認)。
 
 ### 6.2 機能表 (実機 — index: feature id)
 
@@ -1158,7 +1161,7 @@ fn1(i) = `[id BE, type, version]`。
 | 8070 fn0 / fn1(z) | `02 00 03 00 04` / `00 00 01 04`・`01 00 02 04` | ゾーン 2 個。fn1 = `[index, location BE, 効果数, …]` — zone 0 = 1 (primary)、zone 1 = 2 (logo)、各 4 効果 |
 | 8100 fn0 | `01 03 01 05 01 08 10 00 ff 0a 04` | memory model 1、profile format 3、macro format 1、プロファイル 5、ROM 1、ボタン 8、セクタ 16 個 × 0x00FF B |
 | 8100 fn2 | `02` | **ホストモード** (G HUB が起動中は常に 2) |
-| 8100 fn4 | `00 00` | getCurrentProfile — ホストモードでは 0 |
+| 8100 fn4 | `00 00` / `00 01` | getCurrentProfile — ホストモードでは 0、オンボードモードでは**ディレクトリ位置 (1 始まり)** |
 | 8100 fn0xB | `01` | getCurrentDpiIndex = スロット 1 |
 
 電池 % は Solaar と同じ放電カーブ (4186 mV=100 … 3500 mV=0) の線形補間 → 3914 mV ≈ 69%。
@@ -1179,6 +1182,8 @@ fn7 memoryWrite(16 B)、fn8 memoryWriteEnd、fn0xB getCurrentDpiIndex、fn0xC se
   実機 `00 01 01 ff | 00 02 00 ff | 00 03 00 ff | 00 04 00 ff | 00 05 00 ff | ff ff …` →
   有効なのはプロファイル 1 (セクタ 1) だけ。ROM ディレクトリ 0x0100 = `01 01 01 ff | ff ff` → ROM プロファイル 0x0101
   (中身はセクタ 1 と同じバイト列)。ディレクトリの CRC が合わなければ未初期化 → ROM を読むだけにして書き込みは断る。
+  ディレクトリは正しくプロファイルセクタの CRC だけ合わない (書き込みの中断など) ときは、マウスと同じく ROM を土台に読み、
+  次の保存で同じユーザーセクタ全体を書き直して元に戻す。
 - **プロファイル** (255 B、libratbag `union hidpp20_internal_profile`):
 
 | offset | 内容 | 実機 (セクタ 1) |
@@ -1206,29 +1211,39 @@ fn7 memoryWrite(16 B)、fn8 memoryWriteEnd、fn0xB getCurrentDpiIndex、fn0xC se
 - **LED (11 B)**: 先頭がモード。0x00 消灯 / 0x01 固定 (RGB @1..4) / 0x03 サイクル (周期 ms BE @6..8、輝度 @8、0 = 100) /
   0x0A 呼吸 (RGB @1..4、周期 BE @4..6、波形 @6、輝度 @7)。他に 0x04 color wave / 0x05 starlight / 0x0B ripple /
   0x0C custom があるが UI には出さない。アプリの速度目盛り 1–20 ⇔ 周期 (21 − 速度) × 1000 ms。
-  書くときは libratbag と同じく代替 LED (0xE6) にも同じ値を書く。
+  代替 LED (0xE6) は使われている (全 0xFF でない) ときだけ同じ値にそろえる。libratbag は常に書くが、
+  G HUB は未使用のまま 0xFF で残す (実機) ので、それに合わせて触らない。
 
-### 6.5 書き込み手順 (実装済み・**実機未検証**)
+### 6.5 書き込み手順 (実機検証済み)
 
 セクタ丸ごとの read-modify-write — 毎回実機から読み、知らないバイトはそのまま残す:
 1. 現在のプロファイルを読む (オンボードモード = getCurrentProfile の位置、ホストモード = ディレクトリ最初の有効行)。
 2. 変更 → CRC を付け直す → memoryAddrWrite(sector, 0, size) → 16 B ずつ memoryWrite (最後の片は 0 埋め) → memoryWriteEnd。
 3. 反映: オンボードモードなら setCurrentProfile(同じ位置) で読み込み直し、setCurrentDpiIndex で DPI スロットを戻す。
    ホストモードでは保存だけ。即時に効く同等の設定 (setSensorDpi・setReportRate) があれば送り、失敗は無視する。
-   **再読込が本当に要るか**はオペレーターの実機 E2E で確かめる (`mod.rs` の `make_live` 1 か所)。
+   再読込ありで書いた値がすぐ効くことは実機で確認済み。再読込なしで効くかは試していない (`mod.rs` の `make_live` 1 か所)。
 
 設定の保存先 (`onboard_mode`) は UI に出す。**G HUB は起動中マウスをホストモードに切り替える**ので、
 このアプリで書いた設定が効くのはオンボードモードのとき (G HUB を終了するか、保存先をオンボードにする)。
 
 ### 6.6 検証範囲
 
-- 実機で確認 (読み取りのみ): 機能表、名前、FW、電池 (電圧)、DPI 範囲、ポーリング候補、LED ゾーン位置、
+- 実機で確認 (読み取り): 機能表、名前、FW、電池 (電圧)、DPI 範囲、ポーリング候補、LED ゾーン位置、
   オンボード記述子・モード・DPI スロット、ディレクトリとプロファイルのセクタ (CRC 一致)、ボタン割当・LED のデコード。
   `hidppread` が `connect()` → scan → driver の経路でこれらを表示する。
+- 実機で確認 (書き込み、2026-11-29、G Pro Wireless / c539、G HUB 起動中)。`hidppread` の書き込みフラグで
+  apply し、ドライバとは別経路の読み取り専用プローブ (`hidppprobe`) でセクタ 1 と動作中の値を読み直した:
+  - ホストモード: `--dpi 4 6450 --rate 500 --button 7 key:05 --led 1 fixed:FF0000` → セクタ 1 の差分は
+    @0 `01→02`、@0x0B `00 19→32 19` (6450 LE)、@0x3C `80 01 00 10→80 02 00 05`、@0xDB の LED が `01 ff 00 00 …`、
+    CRC `ce 92→51 af` で、それ以外のバイトは不変。代替 LED (0xE6..) は 0xFF のまま。動作中のレート (8060 fn1)
+    は `01→02` に変わった (ホストモードの即時反映)。逆の操作で戻すと、セクタ 1 はバックアップとバイト単位で一致した。
+  - オンボードモード: `--mode onboard` → 8100 fn2 = `01`、getCurrentProfile = `00 01`。`--dpi 1 850` (使用中のステージ)
+    → 2201 fn2 = `03 52` (850) で即時に効き、DPI スロットは 1 のまま。`--active 2` → 2201 fn2 = `06 40` (1600)、
+    fn0xB = `02`。元に戻してホストモードへ戻し、セクタ 1 がバックアップと一致することを確認した。
 - 単体テスト (`profile.rs`/`link.rs`/`mod.rs`): 実機セクタをフィクスチャにした CRC・デコード・
   割当の byte-for-byte 往復・DPI 変更で他のバイトが変わらないこと・応答の照合。
-- **未検証**: すべての書き込み (memoryWrite 系・setOnboardMode・setCurrentProfile・setCurrentDpiIndex・
-  setSensorDpi・setReportRate)、書き込み後の再読込の要否、代替 LED の意味、休眠→覚醒の遷移、
+- **未検証**: ボタン・ライティングを書き換えた後の実際の動作 (押下・点灯は目視していない。保存バイトだけ確認)、
+  再読込なしで効くか、代替 LED の意味、休眠→覚醒の遷移 (アプリ上の caps 取り直し)、
   c539 以外の受信機 (C53A/C53D/C53F/C545/C547/C54D) と有線 PID (libratbag の機種表から生成)、
   0x8061 ExtendedAdjustableReportRate (2K 以上) の機種、プロファイル形式 1/2/4/5 の実物。
 - 対象外: マクロ、G-shift、プロファイル名、DPI シフト、HID++ 1.0 の旧機種 (G600 046d:c24a など)、DFU/ファーム更新。
