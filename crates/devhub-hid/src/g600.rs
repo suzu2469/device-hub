@@ -16,6 +16,7 @@ use devhub_core::backend::*;
 use devhub_core::model::*;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// プロファイル report の長さ (report id を含む)。
 pub const REPORT_LEN: usize = 154;
@@ -81,9 +82,16 @@ impl Active {
     }
 }
 
-/// 0xF0 の書き込み: DPI スロットを切り替える。
-fn slot_command(slot: u8) -> [u8; ACTIVE_LEN] {
-    [ID_ACTIVE, 0x40 | (slot << 1), 0, 0]
+/// 0xF0 の書き込み: DPI スロットを切り替える。`cur` は直前に読んだ 0xF0 の値。
+/// 読み取りの bit 0 (意味は不明。実機では 1) はスロット切替 `0x40 | slot << 1` で 0 に戻り、
+/// `0x41` はスロットを変えずに bit 0 だけを 1 にする (`0x43` は無視される — 実機確認)。
+/// なのでスロットを切り替えたあと、元が 1 なら `0x41` で戻す。
+fn slot_commands(slot: u8, cur: u8) -> Vec<[u8; ACTIVE_LEN]> {
+    let mut v = vec![[ID_ACTIVE, 0x40 | (slot << 1), 0, 0]];
+    if cur & 0x01 != 0 {
+        v.push([ID_ACTIVE, 0x41, 0, 0]);
+    }
+    v
 }
 
 /// 0xF0 の書き込み: プロファイルを切り替える。
@@ -581,15 +589,39 @@ fn apply_to(rep: &mut Report, act: Active, change: &Change) -> HubResult<u8> {
 
 // ==================================================================== ドライバ
 
+/// プロファイル report を SET_FEATURE してから、次の要求を送ってよくなるまでの時間。
+/// G600 は受け取った report を裏でフラッシュへ書き、その間に GET_FEATURE が来ると
+/// 応答を組み立てるバッファで書きかけのデータが 1 バイトずれ、ずれたまま保存される
+/// (実機: 250 ms 後の GET で byte 79 以降がずれ、500 ms・1000 ms 後は無事)。余裕を見て 1 秒。
+const SETTLE: Duration = Duration::from_millis(1000);
+
+/// HID ハンドルと、次の要求を送ってよい時刻 (プロファイル書き込み直後の待ち)。
+struct Link {
+    dev: hidapi::HidDevice,
+    quiet_until: Instant,
+}
+
+impl Link {
+    fn wait_quiet(&self) {
+        let left = self.quiet_until.saturating_duration_since(Instant::now());
+        if !left.is_zero() {
+            std::thread::sleep(left);
+        }
+    }
+}
+
 pub struct G600Driver {
-    dev: Mutex<hidapi::HidDevice>,
+    link: Mutex<Link>,
     info: DeviceInfo,
 }
 
 /// ドライバを作る (I/O はしない。有線なので休眠の扱いも無い)。
 pub fn open(dev: hidapi::HidDevice, info: DeviceInfo) -> G600Driver {
     G600Driver {
-        dev: Mutex::new(dev),
+        link: Mutex::new(Link {
+            dev,
+            quiet_until: Instant::now(),
+        }),
         info: DeviceInfo {
             supported: true,
             ..info
@@ -599,10 +631,14 @@ pub fn open(dev: hidapi::HidDevice, info: DeviceInfo) -> G600Driver {
 
 impl G600Driver {
     /// GET_FEATURE (`len` は report id を含む長さ)。短い応答は応答エラー。
+    /// 直前のプロファイル書き込みがフラッシュに収まるまで待ってから送る。
     fn get(&self, id: u8, len: usize) -> HubResult<Vec<u8>> {
         let mut buf = vec![0u8; len];
         buf[0] = id;
-        let n = lock(&self.dev)
+        let link = lock(&self.link);
+        link.wait_quiet();
+        let n = link
+            .dev
             .get_feature_report(&mut buf)
             .map_err(|e| HubError::Io(e.to_string()))?;
         if n < len {
@@ -613,15 +649,28 @@ impl G600Driver {
         Ok(buf)
     }
 
-    /// SET_FEATURE (先頭は report id)。
+    /// SET_FEATURE (先頭は report id)。プロファイル report なら、書き終わるまで次の要求を止める。
     fn set(&self, data: &[u8]) -> HubResult<()> {
-        lock(&self.dev)
+        let mut link = lock(&self.link);
+        link.wait_quiet();
+        link.dev
             .send_feature_report(data)
-            .map_err(|e| HubError::Io(e.to_string()))
+            .map_err(|e| HubError::Io(e.to_string()))?;
+        if data.len() == REPORT_LEN {
+            link.quiet_until = Instant::now() + SETTLE;
+        }
+        Ok(())
     }
 
-    fn active(&self) -> HubResult<Active> {
-        Active::parse(&self.get(ID_ACTIVE, ACTIVE_LEN)?)
+    /// 0xF0 の生の値と、その解釈。
+    fn active(&self) -> HubResult<(Active, u8)> {
+        let raw = self.get(ID_ACTIVE, ACTIVE_LEN)?;
+        Ok((Active::parse(&raw)?, raw[1]))
+    }
+
+    /// DPI スロットを切り替える (読み取りの bit 0 は元の値に戻す)。
+    fn set_slot(&self, slot: u8, cur: u8) -> HubResult<()> {
+        slot_commands(slot, cur).iter().try_for_each(|c| self.set(c))
     }
 
     fn report(&self, profile: u8) -> HubResult<Report> {
@@ -643,25 +692,25 @@ impl DeviceDriver for G600Driver {
     }
 
     fn read(&self) -> HubResult<DeviceState> {
-        let act = self.active()?;
+        let (act, _) = self.active()?;
         Ok(state_of(act, &self.report(act.profile)?))
     }
 
     fn apply(&self, change: &Change) -> HubResult<()> {
+        let (act, raw) = self.active()?;
         if let Change::Profile(p) = *change {
             if p >= PROFILES {
                 return Err(HubError::Invalid(format!("プロファイル {p}")));
             }
             self.set(&profile_command(p))?;
             // 切り替え先の既定 DPI スロットを有効にする (libratbag と同じ)。
-            return self.set(&slot_command(self.report(p)?.default_slot()));
+            return self.set_slot(self.report(p)?.default_slot(), raw);
         }
         // 毎回実機から読み直し、現在のプロファイル 1 枚を丸ごと書き戻す。
-        let act = self.active()?;
         let mut rep = self.report(act.profile)?;
         let slot = apply_to(&mut rep, act, change)?;
         self.set(&rep.bytes)?;
-        self.set(&slot_command(slot))
+        self.set_slot(slot, raw)
     }
 }
 
@@ -763,7 +812,12 @@ mod tests {
         );
         assert!(Active::parse(&[0xF3, 0x19, 0, 0]).is_err(), "id 違い");
         assert!(Active::parse(&[0xF0]).is_err(), "短い");
-        assert_eq!(slot_command(3), [0xF0, 0x46, 0, 0]);
+        assert_eq!(slot_commands(3, 0x18), vec![[0xF0, 0x46, 0, 0]]);
+        assert_eq!(
+            slot_commands(1, 0x19),
+            vec![[0xF0, 0x42, 0, 0], [0xF0, 0x41, 0, 0]],
+            "読み取りの bit 0 は 0x41 で戻す"
+        );
         assert_eq!(profile_command(2), [0xF0, 0xA0, 0, 0]);
     }
 
