@@ -514,6 +514,21 @@ pub const KNOWN: &[KnownDevice] = &[
         Transport::Wired,
         false,
     ),
+    // G600 は HID++ を話さない — if=1 の FF80:80 で独自の feature report (0xF0 / 0xF3–0xF5)。
+    // 読み取りは実機で確認。書き込みはオペレーターが実機 E2E で確かめる。
+    KnownDevice {
+        vid: 0x046D,
+        pid: 0xC24A,
+        usage_page: Some(0xFF80),
+        usage: Some(0x80),
+        kind: DeviceKind::Mouse,
+        vendor: "Logicool",
+        model: "logi-g600",
+        name: "G600",
+        transport: Transport::Wired,
+        driver: DriverKind::G600,
+        verified: true,
+    },
 ];
 
 /// 列挙結果 (VID/PID/usage) に合う既知デバイス。`0xFFFF` のプレースホルダは一致しない。
@@ -658,8 +673,10 @@ mod tests {
         // short (FF00:01) / FF00:04 コレクションは開かない。
         assert!(match_device(0x046D, 0xC539, 0xFF00, 0x01).is_none());
         assert!(match_device(0x046D, 0xC539, 0xFF00, 0x04).is_none());
-        // G600 (c24a、HID++ 非対応) は対象外。
-        assert!(match_device(0x046D, 0xC24A, 0xFF80, 0x80).is_none());
+        // G600 (c24a) は HID++ ではなく独自ドライバ。設定用の FF80:80 だけを開く。
+        let g600 = match_device(0x046D, 0xC24A, 0xFF80, 0x80).expect("G600 FF80:80");
+        assert_eq!(g600.driver, DriverKind::G600);
+        assert!(match_device(0x046D, 0xC24A, 0x0001, 0x02).is_none());
         let wired = match_device(0x046D, 0xC088, 0xFF00, 0x02).expect("G Pro Wireless 有線");
         assert_eq!(wired.name, "G Pro Wireless (有線)");
         assert_eq!(wired.transport, Transport::Wired);

@@ -15,6 +15,7 @@
 use devhub_core::backend::*;
 use devhub_core::model::*;
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 /// プロファイル report の長さ (report id を含む)。
 pub const REPORT_LEN: usize = 154;
@@ -575,6 +576,92 @@ fn apply_to(rep: &mut Report, act: Active, change: &Change) -> HubResult<u8> {
         Change::Lighting { area, .. } => Err(HubError::Invalid(format!("ライト {area}"))),
         Change::Setting { .. } => Err(HubError::Unsupported("この設定 (G600)")),
         _ => Err(HubError::Unsupported("この変更 (G600)")),
+    }
+}
+
+// ==================================================================== ドライバ
+
+pub struct G600Driver {
+    dev: Mutex<hidapi::HidDevice>,
+    info: DeviceInfo,
+}
+
+/// ドライバを作る (I/O はしない。有線なので休眠の扱いも無い)。
+pub fn open(dev: hidapi::HidDevice, info: DeviceInfo) -> G600Driver {
+    G600Driver {
+        dev: Mutex::new(dev),
+        info: DeviceInfo {
+            supported: true,
+            ..info
+        },
+    }
+}
+
+impl G600Driver {
+    /// GET_FEATURE (`len` は report id を含む長さ)。短い応答は応答エラー。
+    fn get(&self, id: u8, len: usize) -> HubResult<Vec<u8>> {
+        let mut buf = vec![0u8; len];
+        buf[0] = id;
+        let n = lock(&self.dev)
+            .get_feature_report(&mut buf)
+            .map_err(|e| HubError::Io(e.to_string()))?;
+        if n < len {
+            return Err(HubError::Protocol(format!(
+                "report {id:#04x} が短すぎます ({n}/{len} B)"
+            )));
+        }
+        Ok(buf)
+    }
+
+    /// SET_FEATURE (先頭は report id)。
+    fn set(&self, data: &[u8]) -> HubResult<()> {
+        lock(&self.dev)
+            .send_feature_report(data)
+            .map_err(|e| HubError::Io(e.to_string()))
+    }
+
+    fn active(&self) -> HubResult<Active> {
+        Active::parse(&self.get(ID_ACTIVE, ACTIVE_LEN)?)
+    }
+
+    fn report(&self, profile: u8) -> HubResult<Report> {
+        Report::parse(profile, &self.get(ID_PROFILE0 + profile, REPORT_LEN)?)
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl DeviceDriver for G600Driver {
+    fn info(&self) -> DeviceInfo {
+        self.info.clone()
+    }
+
+    fn caps(&self) -> Capabilities {
+        caps()
+    }
+
+    fn read(&self) -> HubResult<DeviceState> {
+        let act = self.active()?;
+        Ok(state_of(act, &self.report(act.profile)?))
+    }
+
+    fn apply(&self, change: &Change) -> HubResult<()> {
+        if let Change::Profile(p) = *change {
+            if p >= PROFILES {
+                return Err(HubError::Invalid(format!("プロファイル {p}")));
+            }
+            self.set(&profile_command(p))?;
+            // 切り替え先の既定 DPI スロットを有効にする (libratbag と同じ)。
+            return self.set(&slot_command(self.report(p)?.default_slot()));
+        }
+        // 毎回実機から読み直し、現在のプロファイル 1 枚を丸ごと書き戻す。
+        let act = self.active()?;
+        let mut rep = self.report(act.profile)?;
+        let slot = apply_to(&mut rep, act, change)?;
+        self.set(&rep.bytes)?;
+        self.set(&slot_command(slot))
     }
 }
 

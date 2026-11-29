@@ -21,8 +21,6 @@ use std::sync::{Arc, Mutex};
 #[doc(hidden)]
 pub mod atk;
 /// Logicool G600 ドライバ (独自 feature report)。
-// ドライバ本体を繋ぐまでは codec をテストからだけ使う。
-#[allow(dead_code)]
 mod g600;
 /// Logicool HID++ 2.0 ドライバ。
 mod hidpp;
@@ -60,7 +58,7 @@ fn driver_ready(kind: DriverKind) -> bool {
         DriverKind::Atk => true,
         DriverKind::Lamzu => true,
         DriverKind::Hidpp => true,
-        DriverKind::G600 => false,
+        DriverKind::G600 => true,
         DriverKind::Unsupported => false,
     }
 }
@@ -299,7 +297,8 @@ impl RealHub {
             DriverKind::Hidpp => {
                 Arc::new(hidpp::open(dev, info, events, self.detected.clone())?)
             }
-            DriverKind::G600 | DriverKind::Unsupported => {
+            DriverKind::G600 => Arc::new(g600::open(dev, info)),
+            DriverKind::Unsupported => {
                 return Err(HubError::NotImplemented("このデバイスのドライバ"))
             }
         };
