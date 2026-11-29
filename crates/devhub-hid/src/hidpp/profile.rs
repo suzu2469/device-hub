@@ -264,7 +264,7 @@ const MOUSE_BITS: &[(u16, MouseFn)] = &[
 ];
 
 /// 特殊機能 (`90 code profile 00`)。この表に無いコード (DPI 既定値・DPI シフト・
-/// プロファイル上下・G-shift…) は `Unsupported` のまま往復させる。
+/// プロファイル上下…) は `Unsupported` のまま往復させる。
 const SPECIALS: &[(u8, ButtonAction)] = &[
     (0x01, ButtonAction::Mouse(MouseFn::ScrollLeft)),
     (0x02, ButtonAction::Mouse(MouseFn::ScrollRight)),
@@ -272,6 +272,7 @@ const SPECIALS: &[(u8, ButtonAction)] = &[
     (0x04, ButtonAction::Dpi(DpiFn::Down)),
     (0x05, ButtonAction::Dpi(DpiFn::Cycle)),
     (0x0A, ButtonAction::ProfileCycle),
+    (0x0B, ButtonAction::GShift),
 ];
 
 /// HID Consumer page (0x0C) の usage ⇔ `MediaFn`。
@@ -317,7 +318,7 @@ fn decode_typed(b: [u8; 4]) -> Option<ButtonAction> {
 }
 
 /// 4 バイトの割当 → `ButtonAction`。型に直して書き戻すと元のバイト列にならないもの
-/// (マクロ・G-shift・未知の種別・余計なバイト付き) は `Unsupported` で生バイトを持つ。
+/// (マクロ・DPI シフト・未知の種別・余計なバイト付き) は `Unsupported` で生バイトを持つ。
 pub fn decode_binding(b: [u8; 4]) -> ButtonAction {
     match decode_typed(b) {
         Some(a) if encode_binding(&a).ok() == Some(b) => a,
@@ -354,7 +355,7 @@ pub fn encode_binding(a: &ButtonAction) -> HubResult<[u8; 4]> {
             let [hi, lo] = u.to_be_bytes();
             Ok([0x80, 0x03, hi, lo])
         }
-        ButtonAction::Dpi(_) | ButtonAction::ProfileCycle => special_code(a)
+        ButtonAction::Dpi(_) | ButtonAction::ProfileCycle | ButtonAction::GShift => special_code(a)
             .map(|c| [0x90, c, 0, 0])
             .ok_or(HubError::Unsupported("DPI シフト (Logicool)")),
         ButtonAction::Unsupported { ty, params } => match params.as_slice() {
@@ -626,9 +627,13 @@ pub(crate) mod tests {
         }
         assert_eq!(
             decode_binding([0x90, 0x0B, 0x00, 0x00]),
+            ButtonAction::GShift
+        );
+        assert_eq!(
+            decode_binding([0x90, 0x07, 0x00, 0x00]),
             ButtonAction::Unsupported {
                 ty: 0x90,
-                params: vec![0x0B, 0, 0]
+                params: vec![0x07, 0, 0]
             }
         );
         assert_eq!(

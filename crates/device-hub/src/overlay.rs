@@ -585,6 +585,7 @@ impl Shell {
             ButtonActionKind::PollingCycle => "ポーリング切替",
             ButtonActionKind::ProfileCycle => "プロファイル切替",
             ButtonActionKind::ScrollModeToggle => "上下ロール切替",
+            ButtonActionKind::GShift => "G-shift",
         };
         // 種類のチップ。
         let mut kinds_row = div().flex().flex_wrap().gap(px(6.));
@@ -1020,6 +1021,10 @@ impl Shell {
             ButtonAction::ScrollModeToggle => {
                 ui::sub("ホイールの上下ロール動作を切り替えます。").into_any_element()
             }
+            ButtonAction::GShift => {
+                ui::sub("押している間、ボタンが G-shift 側の割り当てに切り替わります。")
+                    .into_any_element()
+            }
             ButtonAction::Unsupported { .. } => {
                 ui::sub("このデバイスに記録されている割当は未対応の種類です。別の割当を選ぶと元には戻せません。")
                     .into_any_element()
@@ -1102,6 +1107,7 @@ fn default_action(k: ButtonActionKind) -> ButtonAction {
         ButtonActionKind::PollingCycle => ButtonAction::PollingCycle,
         ButtonActionKind::ProfileCycle => ButtonAction::ProfileCycle,
         ButtonActionKind::ScrollModeToggle => ButtonAction::ScrollModeToggle,
+        ButtonActionKind::GShift => ButtonAction::GShift,
     }
 }
 

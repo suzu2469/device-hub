@@ -56,6 +56,7 @@ fn driver_ready(kind: DriverKind) -> bool {
         DriverKind::Atk => true,
         DriverKind::Lamzu => true,
         DriverKind::Hidpp => true,
+        DriverKind::G600 => false,
         DriverKind::Unsupported => false,
     }
 }
@@ -294,7 +295,7 @@ impl RealHub {
             DriverKind::Hidpp => {
                 Arc::new(hidpp::open(dev, info, events, self.detected.clone())?)
             }
-            DriverKind::Unsupported => {
+            DriverKind::G600 | DriverKind::Unsupported => {
                 return Err(HubError::NotImplemented("このデバイスのドライバ"))
             }
         };
