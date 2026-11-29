@@ -82,10 +82,27 @@ impl Link {
     }
 
     /// `feat` (feature index) の関数 `func` を呼び、応答の params 16 B を返す。
+    /// タイムアウトしたら 1 回だけ送り直す — 何度送っても結果が同じ要求 (読み取り・設定値の上書き) 専用。
     pub fn call(&self, feat: u8, func: u8, params: &[u8]) -> Result<[u8; 16], LinkError> {
+        self.exchange(feat, func, params, 2)
+    }
+
+    /// 送り直さない 1 往復。memoryWrite のように受理されるたびに書き込み位置が進む要求用
+    /// (応答だけ失われたときに送り直すと 16 B ずれて書かれる)。
+    pub fn call_once(&self, feat: u8, func: u8, params: &[u8]) -> Result<[u8; 16], LinkError> {
+        self.exchange(feat, func, params, 1)
+    }
+
+    fn exchange(
+        &self,
+        feat: u8,
+        func: u8,
+        params: &[u8],
+        attempts: usize,
+    ) -> Result<[u8; 16], LinkError> {
         let req = request(self.index, feat, func, params);
         let dev = self.dev.lock().unwrap_or_else(|p| p.into_inner());
-        for _ in 0..2 {
+        for _ in 0..attempts {
             drain(&dev);
             dev.write(&req)
                 .map_err(|e| LinkError::Io(format!("hidpp write: {e}")))?;

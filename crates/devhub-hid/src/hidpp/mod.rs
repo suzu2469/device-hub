@@ -137,7 +137,7 @@ struct Active {
     /// ディレクトリ位置 (1 始まり、setCurrentProfile に渡す値)。
     position: u8,
     sector: u16,
-    /// ユーザーセクタで CRC が正しい (= 書いてよい) か。
+    /// 書いてよいか (ディレクトリが未初期化で ROM を読んでいるときだけ false)。
     writable: bool,
     /// `Profiles::User` の何番目か (`ProfileState::active`)。
     list_index: usize,
@@ -226,7 +226,10 @@ impl HidppDriver {
 
     /// 1 往復 + 休眠判定。デバイスが何か返せば起きている、届かなければ寝ている。
     fn raw(&self, feat: u8, func: u8, params: &[u8]) -> Result<[u8; 16], LinkError> {
-        let r = self.link.call(feat, func, params);
+        self.observe(self.link.call(feat, func, params))
+    }
+
+    fn observe(&self, r: Result<[u8; 16], LinkError>) -> Result<[u8; 16], LinkError> {
         match &r {
             Ok(_) | Err(LinkError::Hidpp20 { .. }) => self.set_asleep(false),
             Err(LinkError::Timeout | LinkError::Hidpp10(_)) => self.set_asleep(true),
@@ -484,30 +487,40 @@ impl HidppDriver {
     }
 
     /// セクタ 1 枚を書く: memoryAddrWrite → 16 B ずつ (最後は 0 埋め) → memoryWriteEnd。
+    /// 各要求は送り直さない (memoryWrite は受理ごとに位置が進む)。途中で失敗したセクタは
+    /// CRC が合わなくなり、次の書き込みが ROM を土台にセクタ全体を書き直して元に戻す (`load`)。
     fn write_sector(&self, on: &Onboard, sector: u16, p: &mut Profile) -> HubResult<()> {
         p.seal();
         let len = p.bytes.len() as u16;
         let [sh, sl] = sector.to_be_bytes();
         let [lh, ll] = len.to_be_bytes();
-        self.req(on.idx, ob::MEM_ADDR_WRITE, &[sh, sl, 0, 0, lh, ll])?;
+        let once = |func: u8, params: &[u8]| {
+            self.observe(self.link.call_once(on.idx, func, params))
+                .map_err(|e| self.hub_err(e))
+        };
+        once(ob::MEM_ADDR_WRITE, &[sh, sl, 0, 0, lh, ll])?;
         for chunk in p.bytes.chunks(16) {
             let mut b = [0u8; 16];
             b[..chunk.len()].copy_from_slice(chunk);
-            self.req(on.idx, ob::MEM_WRITE, &b)?;
+            once(ob::MEM_WRITE, &b)?;
         }
-        self.req(on.idx, ob::MEM_WRITE_END, &[])?;
+        once(ob::MEM_WRITE_END, &[])?;
         Ok(())
     }
 
     /// いまのモードと、読み書きするプロファイル (毎回実機から読む。キャッシュしない)。
     /// オンボードモードなら getCurrentProfile の位置、ホストモード (または 0) なら最初の有効な行。
-    /// ユーザーセクタの CRC が壊れていれば ROM プロファイルを読み、書き込みは断る。
+    /// ユーザーセクタの CRC が壊れていれば (書き込みの中断など) マウスと同じく ROM プロファイルを
+    /// 土台にし、書き込みは同じユーザーセクタへ行う — 次の保存でセクタ全体が正しく書き直される。
+    /// ディレクトリ自体が未初期化 (`RomOnly`) なら ROM を読むだけで、書き込みは断る。
     fn load(&self, on: &Onboard) -> HubResult<(Active, Profile)> {
         let mode = self.req(on.idx, ob::GET_MODE, &[])?[0];
         let size = on.desc.sector_size;
-        let rom = |mode| -> HubResult<(Active, Profile)> {
-            let p = Profile::new(self.read_sector(on.idx, ROM_PROFILE, size)?)
-                .ok_or_else(|| HubError::Protocol("ROM プロファイルが短すぎます".into()))?;
+        let rom = || -> HubResult<Profile> {
+            Profile::new(self.read_sector(on.idx, ROM_PROFILE, size)?)
+                .ok_or_else(|| HubError::Protocol("ROM プロファイルが短すぎます".into()))
+        };
+        let Profiles::User(list) = &on.profiles else {
             let a = Active {
                 mode,
                 position: 1,
@@ -515,10 +528,7 @@ impl HidppDriver {
                 writable: false,
                 list_index: 0,
             };
-            Ok((a, p))
-        };
-        let Profiles::User(list) = &on.profiles else {
-            return rom(mode);
+            return Ok((a, rom()?));
         };
         let cur = if mode == ob::MODE_ONBOARD {
             self.req(on.idx, ob::GET_PROFILE, &[])?[1]
@@ -527,19 +537,18 @@ impl HidppDriver {
         };
         let list_index = list.iter().position(|e| e.position == cur).unwrap_or(0);
         let e = list[list_index];
-        match Profile::new(self.read_sector(on.idx, e.sector, size)?) {
-            Some(p) if p.crc_ok() => Ok((
-                Active {
-                    mode,
-                    position: e.position,
-                    sector: e.sector,
-                    writable: true,
-                    list_index,
-                },
-                p,
-            )),
-            _ => rom(mode),
-        }
+        let prof = match Profile::new(self.read_sector(on.idx, e.sector, size)?) {
+            Some(p) if p.crc_ok() => p,
+            _ => rom()?,
+        };
+        let a = Active {
+            mode,
+            position: e.position,
+            sector: e.sector,
+            writable: true,
+            list_index,
+        };
+        Ok((a, prof))
     }
 
     /// 現在のプロファイルを読み、`edit` で書き換えて保存し、動作に反映する。

@@ -240,12 +240,14 @@ impl Profile {
         let o = off::LEDS + i * LED_LEN;
         std::array::from_fn(|k| self.bytes[o + k])
     }
-    /// LED 設定を書く。libratbag と同じく代替 LED (alt_leds) にも同じ値を書く
-    /// (alt 側の意味は未確定。片方だけ変えると状況によって古い点灯に戻るのを避ける)。
+    /// LED 設定を書く。代替 LED (alt_leds) は使われている (全 0xFF でない) ときだけ同じ値にそろえる
+    /// (libratbag は常に書くが、G HUB は未使用のまま 0xFF で残すので、それに合わせて触らない)。
     pub fn set_led(&mut self, i: usize, led: [u8; LED_LEN]) {
-        for base in [off::LEDS, off::ALT_LEDS] {
-            let o = base + i * LED_LEN;
-            self.bytes[o..o + LED_LEN].copy_from_slice(&led);
+        let o = off::LEDS + i * LED_LEN;
+        self.bytes[o..o + LED_LEN].copy_from_slice(&led);
+        let a = off::ALT_LEDS + i * LED_LEN;
+        if self.bytes[a..a + LED_LEN].iter().any(|&b| b != 0xFF) {
+            self.bytes[a..a + LED_LEN].copy_from_slice(&led);
         }
     }
 }
@@ -711,17 +713,16 @@ pub(crate) mod tests {
         p.set_led(1, [0x01, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0]);
         p.seal();
         assert!(p.crc_ok());
-        let changed = |i: usize| {
-            (0x2C..0x30).contains(&i)
-                || (0xDB..0xE6).contains(&i)
-                || (0xF1..0xFC).contains(&i)
-                || i >= 253
-        };
+        let changed = |i: usize| (0x2C..0x30).contains(&i) || (0xDB..0xE6).contains(&i) || i >= 253;
         for (i, (a, b)) in orig.iter().zip(&p.bytes).enumerate() {
             if !changed(i) {
                 assert_eq!(a, b, "byte {i:#04x} が変わった");
             }
         }
         assert_eq!(p.led(1)[..4], [0x01, 1, 2, 3]);
+        // 使われている代替 LED は同じ値にそろう。
+        p.bytes[0xF1..0xFC].fill(0);
+        p.set_led(1, [0x01, 4, 5, 6, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(p.bytes[0xF1..0xF5], [0x01, 4, 5, 6]);
     }
 }
