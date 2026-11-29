@@ -1,23 +1,28 @@
-//! Logicool HID++ 2.0 ドライバ経路の実機確認 — `connect()` → scan → driver → info / caps / read。
+//! Logicool ドライバ経路の実機確認 — `connect()` → scan → driver → info / caps / read。
+//! HID++ 2.0 (`DriverKind::Hidpp`) と G600 (`DriverKind::G600`、独自 feature report) の両方を扱う。
 //!
 //! 既定は**読み取りだけ**。書き込みフラグはオペレーターの E2E 用で、1 件ずつ apply して
-//! 読み直した値を表示する (オンボードプロファイルのセクタを書き換えるので、
-//! 事前に `hidppprobe` の `DEVHUB_DUMP=0000,0001,...` でバックアップを取ること)。
+//! 読み直した値を表示する。オンボードのプロファイルを書き換えるので、事前にバックアップを取ること
+//! (HID++ は `hidppprobe` の `DEVHUB_DUMP=0000,0001,...`、G600 は `g600probe` の出力)。
 //!
 //! ```bash
 //! cargo run -p devhub-hid --example hidppread                     # 読み取りのみ
 //! cargo run -p devhub-hid --example hidppread -- --pid c539       # 機器を PID で選ぶ
+//! cargo run -p devhub-hid --example hidppread -- --pid c24a       # G600
 //! cargo run -p devhub-hid --example hidppread -- --dpi 1 1600     # ステージ 1 を 1600 に
 //! ```
 //!
 //! 書き込みフラグ (複数可、書いた順に実行):
 //! - `--dpi <stage> <value>`   ステージの DPI (stage = 現在数ならステージ追加)
-//! - `--rate <hz>`             ポーリングレート (125/250/500/1000)
+//! - `--rate <hz>`             ポーリングレート (caps の選択肢。G600 は 125–1000 の 8 段)
 //! - `--button <slot> <spec>`  left right middle back forward disabled dpi-cycle dpi-up
-//!   dpi-down profile-cycle wheel-left wheel-right key:<usage hex>[:<mods hex>] media:<name>
-//! - `--led <area> off|fixed:RRGGBB|cycle:<speed 1-20>`
-//! - `--mode onboard|host`     設定の保存先 (setOnboardMode)
+//!   dpi-down dpi-shift:<dpi> profile-cycle gshift wheel-left wheel-right
+//!   key:<usage hex>[:<mods hex>] media:<name>。G600 のスロット 20–39 は G-shift 側
+//! - `--led <area> off|fixed:RRGGBB|breathe:RRGGBB:<speed>|cycle:<speed>`
+//!   (速度は HID++ 1-20、G600 1-15。エフェクトは caps の名前で引く)
+//! - `--mode onboard|host`     設定の保存先 (setOnboardMode、HID++ のみ)
 //! - `--active <stage>`        現在の DPI ステージ
+//! - `--profile <i>`           オンボードプロファイルの切り替え (0 始まり)
 
 use devhub_core::model::*;
 use std::time::Duration;
@@ -29,6 +34,7 @@ enum Op {
     Led(u8, String),
     Mode(i64),
     Active(usize),
+    Profile(u8),
 }
 
 fn main() {
@@ -43,11 +49,10 @@ fn main() {
 
     let hub = devhub_hid::connect().expect("hidapi");
     let list = hub.scan().expect("scan");
-    let Some(dev) = list
-        .iter()
-        .find(|d| d.driver == DriverKind::Hidpp && pid.is_none_or(|p| p == d.pid))
-    else {
-        eprintln!("HID++ デバイスが見つかりません");
+    let Some(dev) = list.iter().find(|d| {
+        matches!(d.driver, DriverKind::Hidpp | DriverKind::G600) && pid.is_none_or(|p| p == d.pid)
+    }) else {
+        eprintln!("Logicool デバイスが見つかりません");
         std::process::exit(1);
     };
     println!(
@@ -56,10 +61,10 @@ fn main() {
     );
     let d = hub.driver(&dev.id).expect("driver");
 
-    // 無線で寝ていれば起きるまで待つ (マウスを動かす)。
+    // HID++ は機種の確定 (model が logi:…) を待つ。無線で寝ていれば起きるまで (マウスを動かす)。
     let mut i = d.info();
     for _ in 0..15 {
-        if !i.asleep && i.model.starts_with("logi:") {
+        if !i.asleep && (i.driver != DriverKind::Hidpp || i.model.starts_with("logi:")) {
             break;
         }
         println!("   (応答待ち — マウスを動かしてください)");
@@ -120,15 +125,24 @@ fn main() {
             ),
             Op::Led(area, spec) => {
                 let mut st = cur.lighting.get(&area).cloned().expect("lighting area");
+                let rgb = |hex: &str| Rgb::hex(u32::from_str_radix(hex, 16).expect("RRGGBB"));
                 if spec == "off" {
                     st.on = false;
                 } else if let Some(hex) = spec.strip_prefix("fixed:") {
                     st.on = true;
-                    st.effect = 0x01;
-                    st.color = Rgb::hex(u32::from_str_radix(hex, 16).expect("RRGGBB"));
+                    st.effect = effect_id(&c, area, "固定色");
+                    st.color = rgb(hex);
+                } else if let Some((hex, sp)) = spec
+                    .strip_prefix("breathe:")
+                    .and_then(|v| v.split_once(':'))
+                {
+                    st.on = true;
+                    st.effect = effect_id(&c, area, "呼吸");
+                    st.color = rgb(hex);
+                    st.speed = sp.parse().expect("speed");
                 } else if let Some(sp) = spec.strip_prefix("cycle:") {
                     st.on = true;
-                    st.effect = 0x03;
+                    st.effect = effect_id(&c, area, "カラーサイクル");
                     st.speed = sp.parse().expect("speed");
                 } else {
                     panic!("--led {spec}");
@@ -146,6 +160,7 @@ fn main() {
                 },
             ),
             Op::Active(a) => (format!("--active {a}"), Change::ActiveStage(a)),
+            Op::Profile(p) => (format!("--profile {p}"), Change::Profile(p)),
         };
         println!("== apply {label}");
         if let Err(e) = d.apply(&change) {
@@ -173,6 +188,11 @@ fn main() {
                     after.lighting.get(area)
                 )
             }
+            Change::Profile(_) => println!(
+                "   読み直し: profile.active = {} stages={:?}",
+                after.profile.active,
+                m.map(|m| m.stages.iter().map(|s| s.x).collect::<Vec<_>>())
+            ),
             _ => {}
         }
     }
@@ -212,12 +232,15 @@ fn print_caps(c: &Capabilities) {
             .iter()
             .map(|e| format!("{:#04x} {}", e.id, e.name))
             .collect();
+        let brightness = match a.brightness_max {
+            0 => "明るさ調整なし".to_string(),
+            m => format!("brightness≤{m}"),
+        };
         println!(
-            "   light {} 「{}」 effects [{}] brightness≤{} speed≤{}",
+            "   light {} 「{}」 effects [{}] {brightness} speed≤{}",
             a.id,
             a.name,
             fx.join(", "),
-            a.brightness_max,
             a.speed_max
         );
     }
@@ -286,10 +309,21 @@ fn parse(args: &[String]) -> Result<(Option<u16>, Vec<Op>), String> {
                 m => return Err(format!("--mode {m}")),
             })),
             "--active" => ops.push(Op::Active(num(&next("--active", &mut it)?)?)),
+            "--profile" => ops.push(Op::Profile(num(&next("--profile", &mut it)?)? as u8)),
             x => return Err(format!("不明な引数 {x}")),
         }
     }
     Ok((pid, ops))
+}
+
+/// caps の名前からエフェクト番号を引く (番号はドライバごとに違う)。
+fn effect_id(c: &Capabilities, area: u8, name: &str) -> u8 {
+    c.lighting
+        .iter()
+        .find(|a| a.id == area)
+        .and_then(|a| a.effects.iter().find(|e| e.name == name))
+        .map(|e| e.id)
+        .unwrap_or_else(|| panic!("ライト {area} にエフェクト「{name}」がありません"))
 }
 
 fn next(what: &str, it: &mut std::slice::Iter<String>) -> Result<String, String> {
@@ -315,6 +349,7 @@ fn button_spec(s: &str) -> Result<ButtonAction, String> {
         "dpi-up" => Dpi(DpiFn::Up),
         "dpi-down" => Dpi(DpiFn::Down),
         "profile-cycle" => ProfileCycle,
+        "gshift" => GShift,
         _ => {
             if let Some(k) = s.strip_prefix("key:") {
                 let mut p = k.split(':');
@@ -324,6 +359,8 @@ fn button_spec(s: &str) -> Result<ButtonAction, String> {
                 let usage = hex(p.next())?;
                 let mods = hex(p.next())? as u8;
                 Key(KeyStroke { mods, usage })
+            } else if let Some(d) = s.strip_prefix("dpi-shift:") {
+                Dpi(DpiFn::Shift(num(d)? as u32))
             } else if let Some(m) = s.strip_prefix("media:") {
                 Media(match m {
                     "play" => MediaFn::PlayPause,
