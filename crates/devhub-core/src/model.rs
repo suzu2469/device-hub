@@ -72,6 +72,9 @@ pub enum DriverKind {
     Atk,
     /// www.lamzu.net / Aurora 系 (64B feature report、if2 FFFF:00)。
     Lamzu,
+    /// Logicool (Logitech) HID++ 2.0 (FF00:02 の long report 0x11。機能は実行時に列挙し、
+    /// 永続設定はオンボードプロファイル 0x8100 に書く)。
+    Hidpp,
     /// 未割り当て (検出だけできる)。
     Unsupported,
 }
