@@ -20,6 +20,8 @@ use std::sync::{Arc, Mutex};
 /// ATK 系ドライバ。診断 example (atkread) からも使うので公開。
 #[doc(hidden)]
 pub mod atk;
+/// Logicool HID++ 2.0 ドライバ。
+mod hidpp;
 #[doc(hidden)]
 pub mod lamzu;
 #[allow(dead_code)]
