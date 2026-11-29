@@ -55,7 +55,7 @@ fn driver_ready(kind: DriverKind) -> bool {
         DriverKind::Walkplay => true,
         DriverKind::Atk => true,
         DriverKind::Lamzu => true,
-        DriverKind::Hidpp => false,
+        DriverKind::Hidpp => true,
         DriverKind::Unsupported => false,
     }
 }
@@ -290,8 +290,9 @@ impl RealHub {
             DriverKind::Walkplay => Arc::new(walkplay::open(dev, info)?),
             DriverKind::Atk => Arc::new(atk::open(dev, info, events)?),
             DriverKind::Lamzu => Arc::new(lamzu::open(dev, info, events)?),
+            // 受信機の先の機種は DeviceName で確定 — 再生成でも表示名を戻せるよう detected に記録する。
             DriverKind::Hidpp => {
-                return Err(HubError::NotImplemented("Logicool HID++ 2.0 ドライバ"))
+                Arc::new(hidpp::open(dev, info, events, self.detected.clone())?)
             }
             DriverKind::Unsupported => {
                 return Err(HubError::NotImplemented("このデバイスのドライバ"))
