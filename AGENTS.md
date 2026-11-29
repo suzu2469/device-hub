@@ -37,10 +37,12 @@ docs/FRONTEND.md        フロントエンドの構造
 - 契約: v2 (`Capabilities` + `DeviceState` + 細粒度 `Change` + `HubEvent::Info` で本体側状態変化を通知)。
 - devhub-hid: 実装済 — `transport.rs` (feature/output/input report) + `mousefit.rs`
   (feature-report 用に温存、現行機種は使わない) + `mousefit8.rs` (report-8/EEPROM、有線・ドングル共通)
-  + `xsyd.rs` (SU66 Max) + `atk.rs` (ATK HUB 系、report-8/EEPROM、CID/MID 機種確定)。
+  + `xsyd.rs` (SU66 Max) + `atk.rs` (ATK HUB 系、report-8/EEPROM、CID/MID 機種確定)
+  + `hidpp/` (Logicool HID++ 2.0 — `link.rs` 通信 / `profile.rs` オンボードプロファイルの純粋コーデック / `mod.rs` ドライバ)。
   v1 時代のコードは `legacy/`、解析用に取得した配布原本は Git 管理外（`.private-analysis/`）。
   検証用 example: `enum` (列挙) / `kbdiff` (SU66 差分読み出し) / `lite2e` (ライティング往復) / `tp55e2e` (TP55 EQ 往復)
-  / `atkprobe` (ATK 生 EEPROM) / `atkread` (ATK ドライバ経路の読み書き往復)。
+  / `atkprobe` (ATK 生 EEPROM) / `atkread` (ATK ドライバ経路の読み書き往復)
+  / `hidppprobe` (HID++ 生プローブ、読み取りのみ) / `hidppread` (HID++ ドライバ経路の表示。書き込みはフラグ指定時だけ)。
 - **mouse.fit 経路**: 有線 5219 もドングル 3854 も feature report を持たず
   report-8/EEPROM のみ → 全機種 `mousefit8.rs`。
 - 実機検証済 (2026-11-15): HTS Plus Pro 有線+無線 (全設定・DPI・ボタン・マクロ・ポーリング 125–8K・
@@ -55,6 +57,12 @@ docs/FRONTEND.md        フロントエンドの構造
   プロファイル4・工場リセット — いずれも往復確認。**ドングル 373b:1278** は同一 16B プロトコル
   中継 + cmd29 ドングル FW + 休眠検知 (asleep/HubEvent・覚醒で CID/MID 再確定)。
   未対応: マクロ @768・dynamicSensitivity・sensorAngle・BT・FW 更新 — §4)。
+- Logicool HID++ 2.0 (2026-11-29、`DriverKind::Hidpp`): G Pro Wireless (LIGHTSPEED 046d:c539) で
+  **読み取りのみ実機検証** — 機能表の実行時列挙・名前/FW (`MPM 15.02.B0026`)・電池 (電圧→%)・DPI 範囲・
+  ポーリング候補・LED ゾーン・オンボードプロファイル (ディレクトリ/セクタの CRC・DPI/ボタン/LED のデコード)。
+  書き込み (セクタ read-modify-write・保存先切替・プロファイル/DPI 切替) は実装済み・**実機未検証**
+  (PROTOCOL_NOTES §6)。G HUB 起動中はマウスがホストモードで、アプリの設定はオンボードモードで効く。
+  他の LIGHTSPEED 受信機と有線 31 PID は機種表から登録しただけ (未検証)。
 
 ## ビルド / 実行
 

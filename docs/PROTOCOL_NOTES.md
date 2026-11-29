@@ -1104,3 +1104,131 @@ get/set は cmd が +0x80/同一値の関係。`devID` はプロファイル番�
 - 公式の日本語表示名: 移動同期 / 直線補正 / リップル / LOD / ガラスモード / 20K FPS / 競技モード / 角度調整 /
   スリープ時間 / スクロールBhop / ホイール応答時間 / デバウンスタイム / 高速トリガー / ドングルLED (信号) /
   プロファイルをリセット / 完全初期化。X-Y軸分離は DPI タブの X/Y 切り替えで扱う (設定行には出さない)。
+
+## 6. Logicool (Logitech) HID++ 2.0 — G Pro Wireless (046d:c539 LIGHTSPEED 受信機経由)
+
+Web 版は無い (公式は常駐アプリ G HUB)。プロトコルは公開仕様の断片と
+**libratbag** (`src/hidpp20.c`、MIT — オンボードプロファイルのレイアウト) / Solaar を参考にし、
+G Pro Wireless の実機で**読み取りだけ**確かめた (2026-11-29)。ドライバは
+`crates/devhub-hid/src/hidpp/` (`link.rs` 通信 / `profile.rs` 純粋なコーデック / `mod.rs` ドライバ)。
+生プローブ `examples/hidppprobe.rs`、ドライバ経路の確認 `examples/hidppread.rs`。
+
+### 6.1 トランスポート
+
+- 受信機 c539 の if=2 に 3 コレクション: `FF00:01` (short 0x10, 7 B)、**`FF00:02` (long 0x11, 20 B)**、`FF00:04`。
+  Windows ではコレクションごとに別ハンドルなので **FF00:02 だけ開き、要求はすべて long report** で送る
+  (long の要求には long で応答が返る — 実機確認。受信機の HID++ 1.0 エラーは short で返るので
+  FF00:02 には届かないと考えられる (未確認) — 届かなければタイムアウトとして扱う)。
+- フレーム: `[0x11, device index, feature index, (function << 4) | software id, params 16 B]`。
+  device index = **受信機の先は 1、有線マウスは 0xFF**。software id はこのアプリ 0x0D。
+- HID++ 2.0 エラー: `[0x11, idx, 0xFF, feature index, fn|sw, code]` (code: 1 Unknown 2 InvalidArgument
+  3 OutOfRange 4 HardwareError 5 LogitechInternal 6 InvalidFeatureIndex 7 InvalidFunctionId 8 Busy 9 Unsupported)。
+- **応答は同じコレクションを開いている全ハンドルに届く** (G HUB も常時開いている)。応答は
+  device index + feature index + `fn|sw` で照合し、通知 (sw 0) や他アプリの応答は読み捨てる。
+  送る前に溜まった入力を捨てる (タイムアウトした前回要求の遅れた応答を、同じ fn の次の要求の応答と取り違えない)。
+- 600 ms で応答が無ければ 1 回だけ送り直す。受信機の先が寝ているとタイムアウト → `asleep`。
+
+### 6.2 機能表 (実機 — index: feature id)
+
+`Root.ping` (index 0, fn1) → HID++ **4.2**。`Root.getFeature(0x0001)` → FeatureSet、その fn0 = 機能数 (28)、
+fn1(i) = `[id BE, type, version]`。
+
+| index | id | 名前 | index | id | 名前 |
+|---|---|---|---|---|---|
+| 1 | 0001 | FeatureSet | 7 | 8070 | ColorLedEffects |
+| 2 | 0003 | DeviceFwVersion | 8 | 1300 | LedControl |
+| 3 | 0005 | DeviceName | 9 | 8100 | OnboardProfiles |
+| 4 | 1D4B | WirelessDeviceStatus | 10 | 8110 | MouseButtonSpy |
+| 5 | 0020 | (ConfigChange) | 11 | 8060 | ReportRate |
+| 6 | 1001 | BatteryVoltage | 12 | 2201 | AdjustableDpi |
+
+13 以降は type 0x60 / 0x40 (hidden / engineering: 1802 DeviceReset、1803、1805、1806、1811、1830、1890、
+1891、18A1、1801、18B1、1DF3、1E00、1EB0、1863、1E22)。**ドライバは使わない** (触らない)。
+
+### 6.3 実機応答 (params 部分)
+
+| 要求 | 応答 | 意味 |
+|---|---|---|
+| 0005 fn0 / fn1(off) | `1b` / 文字列 | "G Pro Wireless Gaming Mouse"、fn2 → type 3 (mouse) |
+| 0003 fn0 / fn1(e) | 3 entity | e0 = `01 42 4f 54 74 02 00 26` BOT (bootloader)、**e1 = `00 4d 50 4d 15 02 00 26`** type 0 (本体) → `MPM 15.02.B0026` |
+| 1001 fn0 | `0f 4a 00` | 3914 mV、flags 0 (bit7 = 充電中) |
+| 2201 fn1(0) | `00 00 64 e0 32 64 00 00` | 100..25600 を 50 刻み (`0xE000\|step` は前後の値の間の刻み、0 終端) |
+| 2201 fn2(0) | `00 03 20 03 20` | 現在 800 / 既定 800。fn3 = setSensorDpi(sensor, dpi BE) |
+| 8060 fn0 / fn1 | `8b` / `01` | bit n = (n+1) ms 対応 → 1,2,4,8 ms (1000/500/250/125 Hz)。現在 1 ms。fn2 = set(ms) |
+| 8070 fn0 / fn1(z) | `02 00 03 00 04` / `00 00 01 04`・`01 00 02 04` | ゾーン 2 個。fn1 = `[index, location BE, 効果数, …]` — zone 0 = 1 (primary)、zone 1 = 2 (logo)、各 4 効果 |
+| 8100 fn0 | `01 03 01 05 01 08 10 00 ff 0a 04` | memory model 1、profile format 3、macro format 1、プロファイル 5、ROM 1、ボタン 8、セクタ 16 個 × 0x00FF B |
+| 8100 fn2 | `02` | **ホストモード** (G HUB が起動中は常に 2) |
+| 8100 fn4 | `00 00` | getCurrentProfile — ホストモードでは 0 |
+| 8100 fn0xB | `01` | getCurrentDpiIndex = スロット 1 |
+
+電池 % は Solaar と同じ放電カーブ (4186 mV=100 … 3500 mV=0) の線形補間 → 3914 mV ≈ 69%。
+0x1004 UnifiedBattery / 0x1000 BatteryStatus がある機種はそちらを優先 (1004 > 1000 > 1001)。
+
+### 6.4 OnboardProfiles (0x8100)
+
+関数: fn0 記述子、fn1 setOnboardMode(1 = オンボード, 2 = ホスト)、fn2 getOnboardMode、
+fn3 setCurrentProfile(`[0, 位置]`、位置 = ディレクトリの 1 始まり)、fn4 getCurrentProfile (→ params[1])、
+fn5 memoryRead(sector BE, offset BE) → 16 B、fn6 memoryAddrWrite(sector BE, offset BE, len BE)、
+fn7 memoryWrite(16 B)、fn8 memoryWriteEnd、fn0xB getCurrentDpiIndex、fn0xC setCurrentDpiIndex(idx)。
+
+- memoryRead の offset は `sector_size - 16` 以下 (255 B セクタの最後の片は offset 239 で読む)。
+- **CRC**: セクタ末尾 2 B = CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, 反転なし) を
+  `sector_size - 2` B に対して計算し **big-endian** で格納。実機のプロファイル 0x0001 = `ce 92`、
+  ディレクトリ 0x0000 = `40 37` で一致を確認。ROM セクタ (0x01xx) は CRC を持たない (検査しない)。
+- **ディレクトリ** (セクタ 0x0000): 4 B × 行 `[sector BE, enabled, ?]`、0xFFFF で終端。
+  実機 `00 01 01 ff | 00 02 00 ff | 00 03 00 ff | 00 04 00 ff | 00 05 00 ff | ff ff …` →
+  有効なのはプロファイル 1 (セクタ 1) だけ。ROM ディレクトリ 0x0100 = `01 01 01 ff | ff ff` → ROM プロファイル 0x0101
+  (中身はセクタ 1 と同じバイト列)。ディレクトリの CRC が合わなければ未初期化 → ROM を読むだけにして書き込みは断る。
+- **プロファイル** (255 B、libratbag `union hidpp20_internal_profile`):
+
+| offset | 内容 | 実機 (セクタ 1) |
+|---|---|---|
+| 0x00 | レポート間隔 ms | `01` (1000 Hz) |
+| 0x01 / 0x02 | 既定 DPI スロット / DPI シフト時のスロット | `01` / `00` |
+| 0x03..0x0D | DPI × 5 (**little-endian**、0 と 0xFFFF は未使用) | 400 / 800 / 1600 / 3200 / 6400 |
+| 0x0D..0x10 | プロファイル色 | `ff ff ff` |
+| 0x10 / 0x11 | power mode / angle snapping | `ff` / `00` |
+| 0x1C / 0x1E | 省電力 / 電源断タイムアウト | `ff ff` |
+| 0x20 | ボタン割当 4 B × 16 | 下記 |
+| 0x60 | G-shift 側の割当 4 B × 16 | 全 `ff` |
+| 0xA0 | 名前 48 B (全 0xFF = 名前なし) | 全 `ff` |
+| 0xD0 / 0xE6 | LED 11 B × 2 / 代替 LED 11 B × 2 | 両ゾーンとも サイクル 8000 ms |
+| 末尾 2 B | CRC (BE) | `ce 92` |
+
+- **ボタン割当 (4 B)**: `80 01 hi lo` マウスボタン (BE マスク 1 左 / 2 右 / 4 中 / 8 戻る / 16 進む)、
+  `80 02 mods key` キーボード (HID 修飾バイト + keyboard page usage)、`80 03 hi lo` consumer usage (BE)、
+  `90 code 00 00` 特殊 (1 ホイール左 / 2 ホイール右 / 3 DPI+ / 4 DPI− / 5 DPI 循環 / 6 DPI 既定 / 7 DPI シフト /
+  8 プロファイル+ / 9 プロファイル− / 0x0A プロファイル循環 / 0x0B G-shift)、`00 page ? offset` マクロ、`ff ff ff ff` 無効。
+  実機: `80 01 00 01` `80 01 00 02` `80 01 00 04` `80 01 00 08` `80 01 00 10` `90 05 00 00` `80 01 00 08` `80 01 00 10`
+  = 左 / 右 / 中 / 戻る / 進む / DPI 循環 / 戻る / 進む (G Pro Wireless は左右両側にサイドボタン)。
+  型に直して書き戻すと元に戻らない割当 (マクロ・G-shift・DPI シフト・未知) は `ButtonAction::Unsupported` で
+  生バイトのまま往復させる。
+- **LED (11 B)**: 先頭がモード。0x00 消灯 / 0x01 固定 (RGB @1..4) / 0x03 サイクル (周期 ms BE @6..8、輝度 @8、0 = 100) /
+  0x0A 呼吸 (RGB @1..4、周期 BE @4..6、波形 @6、輝度 @7)。他に 0x04 color wave / 0x05 starlight / 0x0B ripple /
+  0x0C custom があるが UI には出さない。アプリの速度目盛り 1–20 ⇔ 周期 (21 − 速度) × 1000 ms。
+  書くときは libratbag と同じく代替 LED (0xE6) にも同じ値を書く。
+
+### 6.5 書き込み手順 (実装済み・**実機未検証**)
+
+セクタ丸ごとの read-modify-write — 毎回実機から読み、知らないバイトはそのまま残す:
+1. 現在のプロファイルを読む (オンボードモード = getCurrentProfile の位置、ホストモード = ディレクトリ最初の有効行)。
+2. 変更 → CRC を付け直す → memoryAddrWrite(sector, 0, size) → 16 B ずつ memoryWrite (最後の片は 0 埋め) → memoryWriteEnd。
+3. 反映: オンボードモードなら setCurrentProfile(同じ位置) で読み込み直し、setCurrentDpiIndex で DPI スロットを戻す。
+   ホストモードでは保存だけ。即時に効く同等の設定 (setSensorDpi・setReportRate) があれば送り、失敗は無視する。
+   **再読込が本当に要るか**はオペレーターの実機 E2E で確かめる (`mod.rs` の `make_live` 1 か所)。
+
+設定の保存先 (`onboard_mode`) は UI に出す。**G HUB は起動中マウスをホストモードに切り替える**ので、
+このアプリで書いた設定が効くのはオンボードモードのとき (G HUB を終了するか、保存先をオンボードにする)。
+
+### 6.6 検証範囲
+
+- 実機で確認 (読み取りのみ): 機能表、名前、FW、電池 (電圧)、DPI 範囲、ポーリング候補、LED ゾーン位置、
+  オンボード記述子・モード・DPI スロット、ディレクトリとプロファイルのセクタ (CRC 一致)、ボタン割当・LED のデコード。
+  `hidppread` が `connect()` → scan → driver の経路でこれらを表示する。
+- 単体テスト (`profile.rs`/`link.rs`/`mod.rs`): 実機セクタをフィクスチャにした CRC・デコード・
+  割当の byte-for-byte 往復・DPI 変更で他のバイトが変わらないこと・応答の照合。
+- **未検証**: すべての書き込み (memoryWrite 系・setOnboardMode・setCurrentProfile・setCurrentDpiIndex・
+  setSensorDpi・setReportRate)、書き込み後の再読込の要否、代替 LED の意味、休眠→覚醒の遷移、
+  c539 以外の受信機 (C53A/C53D/C53F/C545/C547/C54D) と有線 PID (libratbag の機種表から生成)、
+  0x8061 ExtendedAdjustableReportRate (2K 以上) の機種、プロファイル形式 1/2/4/5 の実物。
+- 対象外: マクロ、G-shift、プロファイル名、DPI シフト、HID++ 1.0 の旧機種 (G600 046d:c24a など)、DFU/ファーム更新。
