@@ -53,12 +53,15 @@ mod off {
 
 // ==================================================================== 0xF0 (現在の状態)
 
-/// 0xF0 の読み取り: bit 1..2 = DPI スロット (0 始まり)、bit 4..7 = プロファイル (0 始まり)。
-/// bit 0 と bit 3 の意味は分かっていない (実機では 1)。
+/// 0xF0 の読み取り: bit 0 = ホストモード、bit 1..2 = DPI スロット (0 始まり)、
+/// bit 4..7 = プロファイル (0 始まり)。bit 3 の意味は分かっていない (実機では 1)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Active {
     pub profile: u8,
     pub slot: u8,
+    /// ホストモード (G HUB が制御)。この間 G9–G20 などのキー割り当ては本体から出ず、
+    /// G HUB が受けて処理する。G HUB を閉じたままだと反応しない。
+    pub host: bool,
 }
 
 impl Active {
@@ -71,6 +74,7 @@ impl Active {
         let a = Active {
             profile: v >> 4,
             slot: (v >> 1) & 0b11,
+            host: v & 0x01 != 0,
         };
         if a.profile >= PROFILES {
             return Err(HubError::Protocol(format!(
@@ -82,14 +86,23 @@ impl Active {
     }
 }
 
-/// 0xF0 の書き込み: DPI スロットを切り替える。`cur` は直前に読んだ 0xF0 の値。
-/// 読み取りの bit 0 (意味は不明。実機では 1) はスロット切替 `0x40 | slot << 1` で 0 に戻り、
-/// `0x41` はスロットを変えずに bit 0 だけを 1 にする (`0x43` は無視される — 実機確認)。
-/// なのでスロットを切り替えたあと、元が 1 なら `0x41` で戻す。
-fn slot_commands(slot: u8, cur: u8) -> Vec<[u8; ACTIVE_LEN]> {
-    let mut v = vec![[ID_ACTIVE, 0x40 | (slot << 1), 0, 0]];
-    if cur & 0x01 != 0 {
-        v.push([ID_ACTIVE, 0x41, 0, 0]);
+/// `onboard_mode` 設定の値 (HID++ ドライバと同じ: 1 = オンボード、2 = ホスト)。
+const MODE_ONBOARD: i64 = 1;
+const MODE_HOST: i64 = 2;
+
+/// 0xF0 の書き込み: DPI スロットを切り替える。ホストモードからも抜ける (実機確認)。
+fn slot_command(slot: u8) -> [u8; ACTIVE_LEN] {
+    [ID_ACTIVE, 0x40 | (slot << 1), 0, 0]
+}
+
+/// 0xF0 の書き込み: ホストモードに入る。スロットは変わらない (`0x43` も同じ — 実機確認)。
+const HOST_COMMAND: [u8; ACTIVE_LEN] = [ID_ACTIVE, 0x41, 0, 0];
+
+/// DPI スロットを切り替え、モードは元のまま (`host`) にする。
+fn slot_commands(slot: u8, host: bool) -> Vec<[u8; ACTIVE_LEN]> {
+    let mut v = vec![slot_command(slot)];
+    if host {
+        v.push(HOST_COMMAND);
     }
     v
 }
@@ -444,6 +457,21 @@ pub fn caps() -> Capabilities {
         SettingSpec::choice("polling", PERFORMANCE, "ポーリングレート", rates)
             .help("マウスの報告頻度 (Hz)。現在のプロファイルに保存します"),
     );
+    c.settings.push(
+        SettingSpec::choice(
+            "onboard_mode",
+            SYSTEM,
+            "動作モード",
+            vec![
+                ChoiceOpt::new(MODE_ONBOARD, "オンボード (本体の割り当て)"),
+                ChoiceOpt::new(MODE_HOST, "ホスト (G HUB が制御)"),
+            ],
+        )
+        .help(
+            "ホストのあいだ G9–G20 などのキー割り当ては G HUB が処理するので、\
+             G HUB を閉じていると反応しません。このアプリだけで使うならオンボードにします",
+        ),
+    );
     c.mouse = Some(MouseCaps {
         dpi_min: DPI_MIN,
         dpi_max: DPI_MAX,
@@ -504,6 +532,8 @@ pub fn state_of(act: Active, rep: &Report) -> DeviceState {
     if let Some(hz) = rate_hz(rep.rate_byte()) {
         settings.insert("polling".to_string(), SettingValue::Choice(hz));
     }
+    let mode = if act.host { MODE_HOST } else { MODE_ONBOARD };
+    settings.insert("onboard_mode".to_string(), SettingValue::Choice(mode));
     let stages = rep.stages();
     let pos = |slot: u8| stages.iter().position(|&(s, _)| s == slot as usize);
     let active_stage = pos(act.slot)
@@ -662,15 +692,13 @@ impl G600Driver {
         Ok(())
     }
 
-    /// 0xF0 の生の値と、その解釈。
-    fn active(&self) -> HubResult<(Active, u8)> {
-        let raw = self.get(ID_ACTIVE, ACTIVE_LEN)?;
-        Ok((Active::parse(&raw)?, raw[1]))
+    fn active(&self) -> HubResult<Active> {
+        Active::parse(&self.get(ID_ACTIVE, ACTIVE_LEN)?)
     }
 
-    /// DPI スロットを切り替える (読み取りの bit 0 は元の値に戻す)。
-    fn set_slot(&self, slot: u8, cur: u8) -> HubResult<()> {
-        slot_commands(slot, cur).iter().try_for_each(|c| self.set(c))
+    /// DPI スロットを切り替える (モードは `host` のまま)。
+    fn set_slot(&self, slot: u8, host: bool) -> HubResult<()> {
+        slot_commands(slot, host).iter().try_for_each(|c| self.set(c))
     }
 
     fn report(&self, profile: u8) -> HubResult<Report> {
@@ -692,25 +720,35 @@ impl DeviceDriver for G600Driver {
     }
 
     fn read(&self) -> HubResult<DeviceState> {
-        let (act, _) = self.active()?;
+        let act = self.active()?;
         Ok(state_of(act, &self.report(act.profile)?))
     }
 
     fn apply(&self, change: &Change) -> HubResult<()> {
-        let (act, raw) = self.active()?;
-        if let Change::Profile(p) = *change {
-            if p >= PROFILES {
-                return Err(HubError::Invalid(format!("プロファイル {p}")));
+        let act = self.active()?;
+        match change {
+            Change::Profile(p) => {
+                if *p >= PROFILES {
+                    return Err(HubError::Invalid(format!("プロファイル {p}")));
+                }
+                self.set(&profile_command(*p))?;
+                // 切り替え先の既定 DPI スロットを有効にする (libratbag と同じ)。
+                return self.set_slot(self.report(*p)?.default_slot(), act.host);
             }
-            self.set(&profile_command(p))?;
-            // 切り替え先の既定 DPI スロットを有効にする (libratbag と同じ)。
-            return self.set_slot(self.report(p)?.default_slot(), raw);
+            Change::Setting { id, value } if id == "onboard_mode" => {
+                return match value.as_choice() {
+                    MODE_ONBOARD => self.set(&slot_command(act.slot)),
+                    MODE_HOST => self.set(&HOST_COMMAND),
+                    v => Err(HubError::Invalid(format!("動作モード {v}"))),
+                };
+            }
+            _ => {}
         }
         // 毎回実機から読み直し、現在のプロファイル 1 枚を丸ごと書き戻す。
         let mut rep = self.report(act.profile)?;
         let slot = apply_to(&mut rep, act, change)?;
         self.set(&rep.bytes)?;
-        self.set_slot(slot, raw)
+        self.set_slot(slot, act.host)
     }
 }
 
@@ -767,6 +805,7 @@ mod tests {
     const ACT0: Active = Active {
         profile: 0,
         slot: 0,
+        host: false,
     };
 
     /// 実機プロファイルの 1 レイヤー分: G9–G20 は 1–0・-・= (G-shift 側は `mods` 付き)。
@@ -796,14 +835,16 @@ mod tests {
             Active::parse(&[0xF0, 0x19, 0x00, 0x00]).unwrap(),
             Active {
                 profile: 1,
-                slot: 0
+                slot: 0,
+                host: true,
             }
         );
         assert_eq!(
             Active::parse(&[0xF0, 0x25, 0, 0]).unwrap(),
             Active {
                 profile: 2,
-                slot: 2
+                slot: 2,
+                host: true,
             }
         );
         assert!(
@@ -812,11 +853,11 @@ mod tests {
         );
         assert!(Active::parse(&[0xF3, 0x19, 0, 0]).is_err(), "id 違い");
         assert!(Active::parse(&[0xF0]).is_err(), "短い");
-        assert_eq!(slot_commands(3, 0x18), vec![[0xF0, 0x46, 0, 0]]);
+        assert_eq!(slot_commands(3, false), vec![[0xF0, 0x46, 0, 0]]);
         assert_eq!(
-            slot_commands(1, 0x19),
+            slot_commands(1, true),
             vec![[0xF0, 0x42, 0, 0], [0xF0, 0x41, 0, 0]],
-            "読み取りの bit 0 は 0x41 で戻す"
+            "ホストモードは 0x41 で戻す"
         );
         assert_eq!(profile_command(2), [0xF0, 0xA0, 0, 0]);
     }
@@ -867,6 +908,7 @@ mod tests {
                 Active {
                     profile: p,
                     slot: 0,
+                    host: false,
                 },
                 &rep,
             );
@@ -900,6 +942,7 @@ mod tests {
             Active {
                 profile: 0,
                 slot: 3,
+                host: false,
             },
             &rep,
         );
@@ -1061,6 +1104,7 @@ mod tests {
         let act = Active {
             profile: 0,
             slot: 2,
+            host: false,
         };
         assert_eq!(
             apply_to(&mut rep, act, &change).unwrap(),
@@ -1196,5 +1240,17 @@ mod tests {
         assert_eq!(c.lighting[0].brightness_max, 0, "明るさ調整なし");
         assert_eq!(c.lighting[0].speed_max, SPEED_MAX);
         assert!(!c.battery);
+        assert!(c.setting("onboard_mode").is_some());
+    }
+
+    #[test]
+    fn host_mode_is_shown_as_the_onboard_mode_setting() {
+        let rep = measured(0);
+        let mode = |host| {
+            let act = Active { host, ..ACT0 };
+            state_of(act, &rep).settings["onboard_mode"].as_choice()
+        };
+        assert_eq!(mode(false), MODE_ONBOARD);
+        assert_eq!(mode(true), MODE_HOST);
     }
 }

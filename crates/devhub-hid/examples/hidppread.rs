@@ -20,7 +20,7 @@
 //!   key:<usage hex>[:<mods hex>] media:<name>。G600 のスロット 20–39 は G-shift 側
 //! - `--led <area> off|fixed:RRGGBB|breathe:RRGGBB:<speed>|cycle:<speed>`
 //!   (速度は HID++ 1-20、G600 1-15。エフェクトは caps の名前で引く)
-//! - `--mode onboard|host`     設定の保存先 (setOnboardMode、HID++ のみ)
+//! - `--mode onboard|host`     onboard_mode (HID++: 設定の保存先、G600: 0xF0 のホストモード)
 //! - `--active <stage>`        現在の DPI ステージ
 //! - `--profile <i>`           オンボードプロファイルの切り替え (0 始まり)
 
