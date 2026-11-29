@@ -2,6 +2,7 @@
 //! A から軸要求を送り、A/B 両方で読む:
 //! - B にも応答が届く → 全ハンドルへ扇出 (fan-out)
 //! - B に届かず A だけ → 共有キュー消費 (先着 1 ハンドル)
+//!
 //! 実行: cargo run -p devhub-hid --example dupread
 
 fn main() -> devhub_core::backend::HubResult<()> {
@@ -60,7 +61,7 @@ fn main() -> devhub_core::backend::HubResult<()> {
             } else {
                 other_n += 1;
                 if other_n <= 3 {
-                    println!("non-axis <= {:02x?}", &buf[..8.min(65)]);
+                    println!("non-axis <= {:02x?}", &buf[..8]);
                 }
             }
         }

@@ -1998,7 +1998,8 @@ mod tests {
         // ReportRate 0x20 = 4K
         assert_eq!(crate::mousefit::poll_from_code(0x20), 4000);
         // SPDT @8 = 1 → 左ON 右OFF
-        assert!(1u8 & 1 == 1 && !(1u8 & 2 == 2));
+        let spdt = 1u8;
+        assert_eq!((spdt & 1 != 0, spdt & 2 != 0), (true, false));
         // model_for の分岐
         assert_eq!(model_for("htx-ultra-3950").dpi_max, 32_000);
         assert_eq!(model_for("htx-ultra").dpi_max, 30_000);

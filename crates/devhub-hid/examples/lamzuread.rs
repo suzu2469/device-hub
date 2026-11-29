@@ -74,7 +74,8 @@ fn main() {
     }
 
     // トグル往復: motion_sync を反転 → 読み戻し → 復元。
-    for id in ["motion_sync"] {
+    {
+        let id = "motion_sync";
         let cur = matches!(s.settings.get(id), Some(SettingValue::Bool(true)));
         println!("== apply {id} -> {}", !cur);
         d.apply(&Change::Setting {
