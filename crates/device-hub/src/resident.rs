@@ -6,6 +6,8 @@
 //! - **タスクトレイ**: 専用スレッドに隠しウィンドウ + `Shell_NotifyIconW`。
 //!   左クリック/ダブルクリックで窓を開き、右クリックでメニュー (開く / 終了)。
 //!   エクスプローラー再起動 (`TaskbarCreated`) でアイコンを付け直す。
+//! - **タスクバーの電池残量**: トレイスレッドがタスクバーに差し込んだ子ウィンドウも持つ
+//!   (`set_taskbar_batteries` → `taskbar_battery::sync`)。クリックで窓を開く。
 //! - **閉じても常駐**: 窓の × は `on_window_should_close` で横取りして隠すだけ。
 //!   デバイスのワーカー・プロセス監視 (自動プロファイル)・電池ポーリングは動き続ける。
 //!
@@ -58,6 +60,11 @@ fn post(r: Request) {
     REQUEST.store(v, Ordering::Release);
 }
 
+/// 窓を開く依頼 (タスクバーの帯のクリック)。
+pub(crate) fn request_show() {
+    post(Request::Show);
+}
+
 /// トレイアイコンが出ているか (出ていないのに隠すと戻せないので、隠す前に確認する)。
 pub fn tray_active() -> bool {
     TRAY_UP.load(Ordering::Acquire)
@@ -78,7 +85,9 @@ pub fn should_hide_on_close() -> bool {
 #[cfg(windows)]
 mod imp {
     use super::*;
+    use crate::taskbar_battery::{self, BatteryTip};
     use std::ffi::c_void;
+    use std::sync::Mutex;
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::CreateMutexW;
@@ -93,10 +102,10 @@ mod imp {
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, FindWindowW,
         DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, IsIconic, IsWindowVisible,
         LoadIconW, LoadImageW, PostMessageW, RegisterClassW, RegisterWindowMessageW,
-        SetForegroundWindow, ShowWindow, TrackPopupMenu, TranslateMessage, IDI_APPLICATION,
+        SendMessageTimeoutW, SetForegroundWindow, ShowWindow, TrackPopupMenu, TranslateMessage, IDI_APPLICATION,
         IMAGE_ICON, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, MSG, SM_CXSMICON, SM_CYSMICON,
         SW_HIDE, SW_RESTORE, SW_SHOW, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CONTEXTMENU,
-        WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+        WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW, SMTO_ABORTIFHUNG,
     };
 
     const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -106,6 +115,24 @@ mod imp {
     const ID_QUIT: usize = 2;
 
     static TASKBAR_CREATED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    /// トレイスレッドにタスクバーの帯を合わせさせる (中身は `TASKBAR_WANT`)。
+    const WM_STRIP: u32 = WM_APP + 2;
+    /// タスクバーに出したい電池 (UI スレッドが書き、トレイスレッドが読む)。
+    static TASKBAR_WANT: Mutex<Vec<BatteryTip>> = Mutex::new(Vec::new());
+
+    fn taskbar_want() -> std::sync::MutexGuard<'static, Vec<BatteryTip>> {
+        TASKBAR_WANT.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// トレイスレッドで: 帯を `TASKBAR_WANT` に合わせる。
+    fn sync_strip() {
+        let light = taskbar_battery::light_taskbar();
+        let cells: Vec<_> = taskbar_want()
+            .iter()
+            .map(|t| taskbar_battery::cell(t, light))
+            .collect();
+        taskbar_battery::sync(&cells);
+    }
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -143,18 +170,36 @@ mod imp {
         false
     }
 
-    pub fn set_tooltip(text: &str) {
+    fn tray_hwnd() -> Option<HWND> {
         let class = wide("DeviceHubTray");
         let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
-        if hwnd.is_null() {
-            return;
-        }
-        let mut nid = tray_data(hwnd);
-        nid.uFlags = NIF_TIP;
+        (!hwnd.is_null()).then_some(hwnd)
+    }
+
+    fn put_tip(nid: &mut NOTIFYICONDATAW, text: &str) {
         let tip = wide(text);
         let n = tip.len().min(nid.szTip.len() - 1);
         nid.szTip[..n].copy_from_slice(&tip[..n]);
+    }
+
+    pub fn set_tooltip(text: &str) {
+        let Some(hwnd) = tray_hwnd() else {
+            return;
+        };
+        let mut nid = tray_data(hwnd);
+        nid.uFlags = NIF_TIP;
+        put_tip(&mut nid, text);
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
+    }
+
+    /// タスクバーの電池を `tips` にする (UI ティックから毎回呼ぶ。空なら帯を消す)。
+    /// 窓はトレイスレッドが持つので、中身を置いて知らせるだけ。毎回知らせるのは、
+    /// トレイの幅 (アイコンの増減) やタスクバーの作り直しに追従するため。
+    pub fn set_taskbar_batteries(tips: Vec<BatteryTip>) {
+        *taskbar_want() = tips;
+        if let Some(hwnd) = tray_hwnd() {
+            unsafe { PostMessageW(hwnd, WM_STRIP, 0, 0) };
+        }
     }
 
     fn open_run(access: u32) -> Option<HKEY> {
@@ -255,9 +300,7 @@ mod imp {
                 icon as _
             };
         }
-        let tip = wide("Device HUB — 常駐中 (クリックで開く)");
-        let n = tip.len().min(nid.szTip.len() - 1);
-        nid.szTip[..n].copy_from_slice(&tip[..n]);
+        put_tip(&mut nid, "Device HUB — 常駐中 (クリックで開く)");
         unsafe { Shell_NotifyIconW(NIM_ADD, &nid) != 0 }
     }
 
@@ -304,10 +347,15 @@ mod imp {
             }
             return 0;
         }
+        if msg == WM_STRIP {
+            sync_strip();
+            return 0;
+        }
         let tc = TASKBAR_CREATED.load(Ordering::Relaxed);
         if tc != 0 && msg == tc {
-            // エクスプローラーが再起動した: アイコンを付け直す。
+            // エクスプローラーが再起動した: アイコンを付け直し、帯を新しいタスクバーに差し直す。
             TRAY_UP.store(add_icon(hwnd), Ordering::Release);
+            sync_strip();
             return 0;
         }
         unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
@@ -359,6 +407,7 @@ mod imp {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
+                taskbar_battery::close();
                 Shell_NotifyIconW(NIM_DELETE, &tray_data(hwnd));
                 TRAY_UP.store(false, Ordering::Release);
             });
@@ -380,6 +429,9 @@ mod imp {
             );
             if !hwnd.is_null() {
                 Shell_NotifyIconW(NIM_DELETE, &tray_data(hwnd));
+                // タスクバーの帯は持ち主 (トレイスレッド) に消させる。
+                taskbar_want().clear();
+                SendMessageTimeoutW(hwnd, WM_STRIP, 0, 0, SMTO_ABORTIFHUNG, 1000, std::ptr::null_mut());
             }
         }
         TRAY_UP.store(false, Ordering::Release);
@@ -426,6 +478,7 @@ mod imp {
         true
     }
     pub fn set_tooltip(_text: &str) {}
+    pub fn set_taskbar_batteries(_tips: Vec<crate::taskbar_battery::BatteryTip>) {}
     pub fn hide_window(_hwnd: isize) {}
     pub fn show_window(_hwnd: isize) {}
     pub fn window_hidden(_hwnd: isize) -> bool {
@@ -433,7 +486,10 @@ mod imp {
     }
 }
 
-pub use imp::{hide_window, remove_tray, set_tooltip, show_window, single_instance, start_tray, window_hidden};
+pub use imp::{
+    hide_window, remove_tray, set_taskbar_batteries, set_tooltip, show_window, single_instance,
+    start_tray, window_hidden,
+};
 
 /// スタートアップ登録の状態 (0 = 未確認, 1 = 無効, 2 = 有効)。描画のたびに
 /// レジストリを読まないようキャッシュする。

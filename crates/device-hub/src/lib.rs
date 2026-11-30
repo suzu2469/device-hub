@@ -28,6 +28,7 @@ pub mod procmon;
 pub mod resident;
 pub use devhub_obs::rawinput;
 pub mod store;
+pub mod taskbar_battery;
 pub mod theme;
 pub mod ui;
 pub mod wallpaper;
