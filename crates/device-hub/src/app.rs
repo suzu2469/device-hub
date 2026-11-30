@@ -636,12 +636,13 @@ impl Shell {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
 
-        window.on_window_should_close(cx, |window, _cx| {
+        window.on_window_should_close(cx, |_window, _cx| {
             if crate::resident::should_hide_on_close() {
                 #[cfg(windows)]
-                crate::resident::hide_window(window_hwnd(window));
-                #[cfg(not(windows))]
-                let _ = window;
+                crate::resident::hide_window(window_hwnd(_window));
+                // macOS は窓ではなくアプリごと隠す (Dock・⌘Tab・メニューバーの「開く」で戻る)。
+                #[cfg(target_os = "macos")]
+                _cx.hide();
                 false
             } else {
                 true
@@ -659,13 +660,13 @@ impl Shell {
                         Some(crate::resident::Request::Show) => {
                             #[cfg(windows)]
                             crate::resident::show_window(_this.hwnd);
+                            // 隠したアプリを戻してから窓を前面へ。
+                            #[cfg(target_os = "macos")]
+                            cx.activate(true);
                             window.activate_window();
                             cx.notify();
                         }
-                        Some(crate::resident::Request::Quit) => {
-                            crate::resident::remove_tray();
-                            cx.quit();
-                        }
+                        Some(crate::resident::Request::Quit) => crate::resident::quit(cx),
                         None => {}
                     })
                     .is_ok();

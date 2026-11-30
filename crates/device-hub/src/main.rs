@@ -86,10 +86,34 @@ fn main() {
             .expect("failed to open window");
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
-                    device_hub::resident::remove_tray();
-                    cx.quit();
+                    device_hub::resident::quit(cx);
                 }
             })
             .detach();
+            #[cfg(target_os = "macos")]
+            app_menu::install(cx);
         });
+}
+
+/// macOS のアプリメニュー。GPUI Kit はメニューを付けないので、無いと ⌘Q / ⌘H が効かない。
+#[cfg(target_os = "macos")]
+mod app_menu {
+    use gpui_kit::*;
+
+    gpui_kit::actions!(device_hub, [Hide, Quit]);
+
+    pub fn install(cx: &mut App) {
+        cx.on_action(|_: &Hide, cx| cx.hide());
+        // トレイ (メニューバー) の「終了」と同じ経路で終わる。
+        cx.on_action(|_: &Quit, cx| device_hub::resident::quit(cx));
+        cx.bind_keys([
+            KeyBinding::new("cmd-h", Hide, None),
+            KeyBinding::new("cmd-q", Quit, None),
+        ]);
+        cx.set_menus([Menu::new("Device HUB").items([
+            MenuItem::action("Device HUB を隠す", Hide),
+            MenuItem::separator(),
+            MenuItem::action("Device HUB を終了", Quit),
+        ])]);
+    }
 }

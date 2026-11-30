@@ -724,6 +724,13 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// アプリを終了する (トレイの「終了」・最後の窓を閉じたとき・macOS の ⌘Q で共通)。
+/// 先にトレイアイコンを消す (残ると幽霊アイコンになる)。
+pub fn quit(cx: &gpui_kit::App) {
+    remove_tray();
+    cx.quit();
+}
+
 /// 起動時の初期化: トレイを出し、× の挙動を prefs に合わせる。
 pub fn init(prefs: &mut crate::prefs::Prefs) {
     set_close_to_tray(prefs.close_to_tray);
