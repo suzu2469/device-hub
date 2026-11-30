@@ -49,8 +49,8 @@ pub fn take_request() -> Option<Request> {
     }
 }
 
-#[allow(dead_code)]
-fn post(r: Request) {
+/// 依頼を置く (トレイのメニュー・2 つ目の起動・macOS の再オープンから)。UI ティックが拾う。
+pub fn post(r: Request) {
     let v = match r {
         Request::Show => 1,
         Request::Quit => 2,
@@ -471,8 +471,13 @@ mod imp {
         NSCellImagePosition, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem,
         NSVariableStatusItemLength,
     };
-    use objc2_foundation::NSString;
+    use objc2_foundation::{
+        NSDistributedNotificationCenter, NSNotificationSuspensionBehavior, NSString,
+    };
     use std::cell::RefCell;
+
+    /// 2 つ目の起動が、先に居るプロセスへ「窓を出して」と頼む分散通知。
+    const SHOW_NOTIFICATION: &str = "com.devicehub.DeviceHub.show";
 
     define_class!(
         // SAFETY: NSObject に継承の制約は無く、Drop も実装しない。
@@ -523,7 +528,8 @@ mod imp {
             if tray.is_some() {
                 return false;
             }
-            let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+            let item =
+                NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
             if let Some(button) = item.button(mtm) {
                 let symbol = NSImage::imageWithSystemSymbolName_accessibilityDescription(
                     &NSString::from_str("computermouse"),
@@ -536,9 +542,23 @@ mod imp {
                 }
                 button.setImagePosition(NSCellImagePosition::ImageLeft);
             }
+            let target = MenuTarget::new(mtm);
+            // 2 つ目の起動 (single_instance) からの「開く」も同じ target で受ける。
+            // 隠れている (非アクティブ) 間も届くよう DeliverImmediately で登録する。
+            // SAFETY: openHub: は MenuTarget が実装し、引数 (NSNotification) は使わない。
+            unsafe {
+                NSDistributedNotificationCenter::defaultCenter()
+                    .addObserver_selector_name_object_suspensionBehavior(
+                        &target,
+                        sel!(openHub:),
+                        Some(&NSString::from_str(SHOW_NOTIFICATION)),
+                        None,
+                        NSNotificationSuspensionBehavior::DeliverImmediately,
+                    );
+            }
             *tray = Some(Tray {
                 item,
-                target: MenuTarget::new(mtm),
+                target,
                 shown: None,
             });
             true
@@ -566,7 +586,8 @@ mod imp {
                 button.setTitle(&NSString::from_str(&menu_title(readings)));
                 button.setToolTip(Some(&NSString::from_str(&tooltip(readings))));
             }
-            tray.item.setMenu(Some(&build_menu(mtm, &tray.target, readings)));
+            tray.item
+                .setMenu(Some(&build_menu(mtm, &tray.target, readings)));
             if std::env::var_os("DEVHUB_TRAY_LOG").is_some() {
                 log_status(mtm, &tray.item);
             }
@@ -589,7 +610,12 @@ mod imp {
         if !readings.is_empty() {
             menu.addItem(&NSMenuItem::separatorItem(mtm));
         }
-        menu.addItem(&menu_item(mtm, "Device HUB を開く", Some(sel!(openHub:)), target));
+        menu.addItem(&menu_item(
+            mtm,
+            "Device HUB を開く",
+            Some(sel!(openHub:)),
+            target,
+        ));
         menu.addItem(&menu_item(mtm, "終了", Some(sel!(quitHub:)), target));
         menu
     }
@@ -619,7 +645,10 @@ mod imp {
     /// `DEVHUB_TRAY_LOG` 指定時: 実際の NSStatusItem から読み戻した表示を stderr へ出す。
     fn log_status(mtm: MainThreadMarker, item: &NSStatusItem) {
         let button = item.button(mtm);
-        let title = button.as_ref().map(|b| b.title().to_string()).unwrap_or_default();
+        let title = button
+            .as_ref()
+            .map(|b| b.title().to_string())
+            .unwrap_or_default();
         let tip = button
             .as_ref()
             .and_then(|b| b.toolTip())
@@ -661,6 +690,11 @@ mod imp {
             TRAY.with_borrow_mut(|tray| {
                 if let Some(t) = tray.take() {
                     NSStatusBar::systemStatusBar().removeStatusItem(&t.item);
+                    // SAFETY: start_tray で登録した observer をそのまま外す。
+                    unsafe {
+                        NSDistributedNotificationCenter::defaultCenter()
+                            .removeObserver_name_object(&t.target, None, None);
+                    }
                 }
             });
         }
@@ -752,8 +786,44 @@ mod imp {
             .map_err(|e| format!("LaunchAgent を書けません ({e})"))
     }
 
+    /// 設定フォルダの `instance.lock` を flock で掴む。掴めなければ先に居るプロセスへ
+    /// 分散通知で「開く」を頼んで false を返す (Windows の名前付きミューテックスと同じ役)。
     pub fn single_instance() -> bool {
-        true
+        /// 掴んだロックはプロセスが終わるまで持ち続ける (終了で OS が外す)。
+        static LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+        let Some(dir) = crate::prefs::dir() else {
+            return true;
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        let Ok(file) = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("instance.lock"))
+        else {
+            return true;
+        };
+        match file.try_lock() {
+            Ok(()) => {
+                let _ = LOCK.set(file);
+                true
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                // SAFETY: userInfo は渡さない。
+                unsafe {
+                    NSDistributedNotificationCenter::defaultCenter()
+                        .postNotificationName_object_userInfo_deliverImmediately(
+                            &NSString::from_str(SHOW_NOTIFICATION),
+                            None,
+                            None,
+                            true,
+                        );
+                }
+                false
+            }
+            // ロックできないファイルシステム: 二重起動の防止は諦めて起動する。
+            Err(std::fs::TryLockError::Error(_)) => true,
+        }
     }
 
     #[cfg(test)]
@@ -817,11 +887,11 @@ mod imp {
     pub fn set_status(_readings: &[super::BatteryReading]) {}
 }
 
-pub use imp::{remove_tray, set_status, single_instance, start_tray};
 #[cfg(target_os = "macos")]
 pub use imp::status_item;
 #[cfg(windows)]
 pub use imp::{hide_window, show_window, window_hidden};
+pub use imp::{remove_tray, set_status, single_instance, start_tray};
 
 /// スタートアップ登録の状態 (0 = 未確認, 1 = 無効, 2 = 有効)。描画のたびに
 /// レジストリを読まないようキャッシュする。
@@ -875,7 +945,10 @@ mod tests {
     fn tooltip_lists_each_device_after_the_app_name() {
         assert_eq!(tooltip(&[]), "Device HUB");
         assert_eq!(
-            tooltip(&[reading("HTS Plus Pro", 87, false), reading("SU66 Max", 40, true)]),
+            tooltip(&[
+                reading("HTS Plus Pro", 87, false),
+                reading("SU66 Max", 40, true)
+            ]),
             "Device HUB · HTS Plus Pro 87% · SU66 Max 40% 充電中"
         );
     }
@@ -885,7 +958,10 @@ mod tests {
         assert_eq!(menu_title(&[]), "");
         assert_eq!(menu_title(&[reading("HTS Plus Pro", 87, false)]), "87%");
         assert_eq!(
-            menu_title(&[reading("HTS Plus Pro", 87, false), reading("SU66 Max", 40, true)]),
+            menu_title(&[
+                reading("HTS Plus Pro", 87, false),
+                reading("SU66 Max", 40, true)
+            ]),
             "87% · \u{26A1}\u{FE0E}40%"
         );
     }
