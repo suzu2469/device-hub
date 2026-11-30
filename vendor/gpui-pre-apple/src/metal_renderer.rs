@@ -917,7 +917,8 @@ impl MetalRenderer {
                         viewport_size,
                         &command_encoder,
                     ),
-                PrimitiveBatch::PolychromeSprites { texture_id, range } => self
+                // DEVHUB: `nearest` (最近傍サンプラ) は Windows だけ。Metal は従来の線形サンプラで描く。
+                PrimitiveBatch::PolychromeSprites { texture_id, range, .. } => self
                     .draw_polychrome_sprites(
                         texture_id,
                         range,
@@ -939,6 +940,8 @@ impl MetalRenderer {
                     }
                 }
                 PrimitiveBatch::SubpixelSprites { .. } => unreachable!(),
+                // DEVHUB: GPU backdrop (Liquid Glass の下地) は Windows (DirectX) だけが描く。Metal では描かない。
+                PrimitiveBatch::Backdrops(_) => {}
             }
         }
 
