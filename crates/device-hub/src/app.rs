@@ -1106,7 +1106,10 @@ impl Shell {
         st.profile.active = cur.profile.active;
         match self.apply_state(&st, true, cx) {
             RestoreOutcome::Applied(n) => self.toast(
-                format!("「{name}」を適用しました ({n} 項目) — Ctrl+Z で戻せます"),
+                format!(
+                    "「{name}」を適用しました ({n} 項目) — {} で戻せます",
+                    crate::keycode::hint::UNDO
+                ),
                 false,
                 cx,
             ),
@@ -1494,20 +1497,22 @@ impl Shell {
             && matches!(self.route, Route::Device(_))
         {
             self.test_key(e, true, cx);
-            if !(m.control && matches!(e.keystroke.key.as_str(), "z" | "y" | "k")) {
+            if !(m.secondary(cx) && matches!(e.keystroke.key.as_str(), "z" | "y" | "k")) {
                 return;
             }
         }
+        // アプリのショートカットは Windows が Ctrl、macOS が ⌘ (表記は keycode::hint)。
+        let cmd = m.secondary(cx);
         match e.keystroke.key.as_str() {
             "escape" if self.popup.take().is_some() || self.modal.take().is_some() => {
                 cx.notify();
             }
-            "k" if m.control => {
+            "k" if cmd => {
                 self.open_palette(window, cx);
             }
-            "z" if m.control && !m.shift && root_focused && self.modal.is_none() => self.undo(cx),
-            "y" if m.control && root_focused && self.modal.is_none() => self.redo(cx),
-            "z" if m.control && m.shift && root_focused && self.modal.is_none() => self.redo(cx),
+            "z" if cmd && !m.shift && root_focused && self.modal.is_none() => self.undo(cx),
+            "y" if cmd && root_focused && self.modal.is_none() => self.redo(cx),
+            "z" if cmd && m.shift && root_focused && self.modal.is_none() => self.redo(cx),
             "left" | "right"
                 if root_focused
                     && self.modal.is_none()
@@ -1520,7 +1525,7 @@ impl Shell {
             {
                 self.dpi_key_sel(if e.keystroke.key == "left" { -1 } else { 1 }, cx);
             }
-            "a" if e.keystroke.modifiers.control && self.modal.is_none() => {
+            "a" if cmd && self.modal.is_none() => {
                 if let Some(n) = self.keyboard_len() {
                     if matches!(self.tab, Tab::Trigger | Tab::Lighting) {
                         self.kb_sel = (0..n).collect();
@@ -1799,7 +1804,7 @@ impl Shell {
                                 div()
                                     .text_size(px(10.5))
                                     .text_color(p.faint)
-                                    .child("Ctrl+K"),
+                                    .child(crate::keycode::hint::PALETTE),
                             )
                             .on_click(cx.listener(|this, _, w, cx| this.open_palette(w, cx))),
                     )

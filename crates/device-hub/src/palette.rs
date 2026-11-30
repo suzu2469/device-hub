@@ -132,13 +132,13 @@ impl Shell {
                 }
             }
             v.push(it(
-                "元に戻す (Ctrl+Z)".into(),
+                format!("元に戻す ({})", crate::keycode::hint::UNDO),
                 "編集",
                 "undo-2",
                 PalAction::Undo,
             ));
             v.push(it(
-                "やり直し (Ctrl+Y)".into(),
+                format!("やり直し ({})", crate::keycode::hint::REDO),
                 "編集",
                 "redo-2",
                 PalAction::Redo,
