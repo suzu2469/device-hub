@@ -52,6 +52,30 @@ const fn mf(
     }
 }
 
+/// Logicool (Logitech) HID++ 2.0 機種。設定は FF00:02 (long report 0x11) の 1 本で話す。
+/// 名前/機種はドライバが DeviceName (0x0005) で確定するので、ここの値は確定前の仮名。
+const fn logi(
+    pid: u16,
+    model: &'static str,
+    name: &'static str,
+    transport: Transport,
+    verified: bool,
+) -> KnownDevice {
+    KnownDevice {
+        vid: 0x046D,
+        pid,
+        usage_page: Some(0xFF00),
+        usage: Some(0x02),
+        kind: DeviceKind::Mouse,
+        vendor: "Logicool",
+        model,
+        name,
+        transport,
+        driver: DriverKind::Hidpp,
+        verified,
+    }
+}
+
 /// 対応表。新デバイスはここへ追加する。
 ///
 /// mouse.fit の PID は `https://www.mouse.fit/Config/env-models.json` (2026-11 取得) の
@@ -265,6 +289,246 @@ pub const KNOWN: &[KnownDevice] = &[
         driver: DriverKind::Lamzu,
         verified: false,
     },
+    // ---------------------------------------------------------------- マウス (Logicool HID++ 2.0)
+    // LIGHTSPEED レシーバー。ペア先 (device index 1) の機種名はドライバが DeviceName で確定する。
+    // C539 = G Pro Wireless のレシーバー (実機で読み取り検証済)。他は Solaar の LIGHTSPEED
+    // 受信機表 (base_usb.py) の PID — 実機未確認 (表にある C541 は未登録)。
+    logi(
+        0xC539,
+        "logi-lightspeed",
+        "LIGHTSPEED レシーバー",
+        Transport::Wireless24G,
+        true,
+    ),
+    logi(
+        0xC53A,
+        "logi-lightspeed",
+        "LIGHTSPEED レシーバー",
+        Transport::Wireless24G,
+        false,
+    ),
+    logi(
+        0xC53D,
+        "logi-lightspeed",
+        "LIGHTSPEED レシーバー",
+        Transport::Wireless24G,
+        false,
+    ),
+    logi(
+        0xC53F,
+        "logi-lightspeed",
+        "LIGHTSPEED レシーバー",
+        Transport::Wireless24G,
+        false,
+    ),
+    logi(
+        0xC545,
+        "logi-lightspeed",
+        "LIGHTSPEED レシーバー",
+        Transport::Wireless24G,
+        false,
+    ),
+    logi(
+        0xC547,
+        "logi-lightspeed",
+        "LIGHTSPEED レシーバー",
+        Transport::Wireless24G,
+        false,
+    ),
+    logi(
+        0xC54D,
+        "logi-lightspeed",
+        "LIGHTSPEED レシーバー",
+        Transport::Wireless24G,
+        false,
+    ),
+    // 有線 HID++ 2.0 マウス (device index 0xFF)。libratbag data/devices/*.device の
+    // Driver=hidpp20 / DeviceType=mouse の usb:046d:cXXX から生成 — いずれも実機未確認。
+    // 「(有線)」は無線マウスをケーブルでつないだときの PID。
+    logi(
+        0xC077,
+        "logi-mx-vertical",
+        "MX Vertical (有線)",
+        Transport::Wired,
+        false,
+    ),
+    logi(
+        0xC07D,
+        "logi-g502-proteus-core",
+        "G502 Proteus Core",
+        Transport::Wired,
+        false,
+    ),
+    logi(
+        0xC07E,
+        "logi-g402",
+        "G402 Gaming Mouse",
+        Transport::Wired,
+        false,
+    ),
+    logi(
+        0xC07F,
+        "logi-g302",
+        "Gaming Mouse G302",
+        Transport::Wired,
+        false,
+    ),
+    logi(
+        0xC080,
+        "logi-g303",
+        "Gaming Mouse G303",
+        Transport::Wired,
+        false,
+    ),
+    logi(0xC081, "logi-g900", "G900 (有線)", Transport::Wired, false),
+    logi(
+        0xC082,
+        "logi-g403-wireless",
+        "G403 Wireless (有線)",
+        Transport::Wired,
+        false,
+    ),
+    logi(0xC083, "logi-g403", "G403", Transport::Wired, false),
+    logi(
+        0xC084,
+        "logi-g102-g203",
+        "Gaming Mouse G102/G103/G203",
+        Transport::Wired,
+        false,
+    ),
+    logi(
+        0xC085,
+        "logi-g-pro",
+        "Gaming Mouse G Pro",
+        Transport::Wired,
+        false,
+    ),
+    logi(0xC086, "logi-g903", "G903 (有線)", Transport::Wired, false),
+    logi(0xC087, "logi-g703", "G703 (有線)", Transport::Wired, false),
+    logi(
+        0xC088,
+        "logi-g-pro-wireless",
+        "G Pro Wireless (有線)",
+        Transport::Wired,
+        false,
+    ),
+    logi(
+        0xC08A,
+        "logi-mx-vertical",
+        "MX Vertical (有線)",
+        Transport::Wired,
+        false,
+    ),
+    logi(
+        0xC08B,
+        "logi-g502-hero",
+        "G502 Hero",
+        Transport::Wired,
+        false,
+    ),
+    logi(
+        0xC08C,
+        "logi-g-pro",
+        "Gaming Mouse G Pro",
+        Transport::Wired,
+        false,
+    ),
+    logi(
+        0xC08D,
+        "logi-g502-hero-wireless",
+        "G502 Hero Wireless (有線)",
+        Transport::Wired,
+        false,
+    ),
+    logi(0xC08E, "logi-mx518", "MX518", Transport::Wired, false),
+    logi(
+        0xC08F,
+        "logi-g403-hero",
+        "G403 Hero",
+        Transport::Wired,
+        false,
+    ),
+    logi(
+        0xC090,
+        "logi-g703-hero",
+        "G703 Hero (有線)",
+        Transport::Wired,
+        false,
+    ),
+    logi(
+        0xC091,
+        "logi-g903-hero",
+        "G903 Hero (有線)",
+        Transport::Wired,
+        false,
+    ),
+    logi(
+        0xC092,
+        "logi-g102-g203",
+        "Gaming Mouse G102/G103/G203",
+        Transport::Wired,
+        false,
+    ),
+    logi(0xC093, "logi-m500s", "M500s", Transport::Wired, false),
+    logi(
+        0xC094,
+        "logi-g-pro-x-wireless-superlight",
+        "G Pro X Wireless Superlight (有線)",
+        Transport::Wired,
+        false,
+    ),
+    logi(
+        0xC095,
+        "logi-g502-x-plus",
+        "G502 X PLUS (有線)",
+        Transport::Wired,
+        false,
+    ),
+    logi(0xC096, "logi-g705", "G705 (有線)", Transport::Wired, false),
+    logi(
+        0xC097,
+        "logi-g303-shroud",
+        "G303 Shroud Edition",
+        Transport::Wired,
+        false,
+    ),
+    logi(
+        0xC098,
+        "logi-g502-x-wireless",
+        "G502 X Wireless (有線)",
+        Transport::Wired,
+        false,
+    ),
+    logi(0xC099, "logi-g502-x", "G502 X", Transport::Wired, false),
+    logi(
+        0xC09D,
+        "logi-g102-g203",
+        "Gaming Mouse G102/G103/G203",
+        Transport::Wired,
+        false,
+    ),
+    logi(
+        0xC332,
+        "logi-g502-proteus-spectrum",
+        "G502 Proteus Spectrum",
+        Transport::Wired,
+        false,
+    ),
+    // G600 は HID++ を話さない — if=1 の FF80:80 で独自の feature report (0xF0 / 0xF3–0xF5)。
+    // 読み取りは実機で確認。書き込みはオペレーターが実機 E2E で確かめる。
+    KnownDevice {
+        vid: 0x046D,
+        pid: 0xC24A,
+        usage_page: Some(0xFF80),
+        usage: Some(0x80),
+        kind: DeviceKind::Mouse,
+        vendor: "Logicool",
+        model: "logi-g600",
+        name: "G600",
+        transport: Transport::Wired,
+        driver: DriverKind::G600,
+        verified: true,
+    },
 ];
 
 /// 列挙結果 (VID/PID/usage) に合う既知デバイス。`0xFFFF` のプレースホルダは一致しない。
@@ -381,4 +645,40 @@ pub fn su66max_layout() -> Vec<LayoutKey> {
 /// キーコードストリーム上の位置は `row * 30 + col` (30B 行×最大 8 行)。
 pub fn su66max_matrix_pos(id: u16) -> (u8, u8) {
     ((id >> 4) as u8, (id & 0x0f) as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vid_pid_usage_is_unique() {
+        for (i, a) in KNOWN.iter().enumerate() {
+            for b in &KNOWN[i + 1..] {
+                assert!(
+                    !(a.vid == b.vid && a.pid == b.pid && a.usage_page == b.usage_page),
+                    "重複: {:04x}:{:04x}",
+                    a.vid,
+                    a.pid
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lightspeed_receiver_matches_long_collection_only() {
+        let d = match_device(0x046D, 0xC539, 0xFF00, 0x02).expect("C539 FF00:02");
+        assert_eq!(d.driver, DriverKind::Hidpp);
+        assert_eq!(d.transport, Transport::Wireless24G);
+        // short (FF00:01) / FF00:04 コレクションは開かない。
+        assert!(match_device(0x046D, 0xC539, 0xFF00, 0x01).is_none());
+        assert!(match_device(0x046D, 0xC539, 0xFF00, 0x04).is_none());
+        // G600 (c24a) は HID++ ではなく独自ドライバ。設定用の FF80:80 だけを開く。
+        let g600 = match_device(0x046D, 0xC24A, 0xFF80, 0x80).expect("G600 FF80:80");
+        assert_eq!(g600.driver, DriverKind::G600);
+        assert!(match_device(0x046D, 0xC24A, 0x0001, 0x02).is_none());
+        let wired = match_device(0x046D, 0xC088, 0xFF00, 0x02).expect("G Pro Wireless 有線");
+        assert_eq!(wired.name, "G Pro Wireless (有線)");
+        assert_eq!(wired.transport, Transport::Wired);
+    }
 }

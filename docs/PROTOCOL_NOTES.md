@@ -1104,3 +1104,261 @@ get/set は cmd が +0x80/同一値の関係。`devID` はプロファイル番�
 - 公式の日本語表示名: 移動同期 / 直線補正 / リップル / LOD / ガラスモード / 20K FPS / 競技モード / 角度調整 /
   スリープ時間 / スクロールBhop / ホイール応答時間 / デバウンスタイム / 高速トリガー / ドングルLED (信号) /
   プロファイルをリセット / 完全初期化。X-Y軸分離は DPI タブの X/Y 切り替えで扱う (設定行には出さない)。
+
+## 6. Logicool (Logitech) HID++ 2.0 — G Pro Wireless (046d:c539 LIGHTSPEED 受信機経由)
+
+Web 版は無い (公式は常駐アプリ G HUB)。プロトコルは公開仕様の断片と
+**libratbag** (`src/hidpp20.c`、MIT — オンボードプロファイルのレイアウト) / Solaar を参考にし、
+G Pro Wireless の実機で読み取りと書き込みの往復を確かめた (2026-11-29、§6.6)。ドライバは
+`crates/devhub-hid/src/hidpp/` (`link.rs` 通信 / `profile.rs` 純粋なコーデック / `mod.rs` ドライバ)。
+生プローブ `examples/hidppprobe.rs`、ドライバ経路の確認 `examples/hidppread.rs`。
+
+### 6.1 トランスポート
+
+- 受信機 c539 の if=2 に 3 コレクション: `FF00:01` (short 0x10, 7 B)、**`FF00:02` (long 0x11, 20 B)**、`FF00:04`。
+  Windows ではコレクションごとに別ハンドルなので **FF00:02 だけ開き、要求はすべて long report** で送る
+  (long の要求には long で応答が返る — 実機確認。受信機の HID++ 1.0 エラーは short で返るので
+  FF00:02 には届かないと考えられる (未確認) — 届かなければタイムアウトとして扱う)。
+- フレーム: `[0x11, device index, feature index, (function << 4) | software id, params 16 B]`。
+  device index = **受信機の先は 1、有線マウスは 0xFF**。software id はこのアプリ 0x0D。
+- HID++ 2.0 エラー: `[0x11, idx, 0xFF, feature index, fn|sw, code]` (code: 1 Unknown 2 InvalidArgument
+  3 OutOfRange 4 HardwareError 5 LogitechInternal 6 InvalidFeatureIndex 7 InvalidFunctionId 8 Busy 9 Unsupported)。
+- **応答は同じコレクションを開いている全ハンドルに届く** (G HUB も常時開いている)。応答は
+  device index + feature index + `fn|sw` で照合し、通知 (sw 0) や他アプリの応答は読み捨てる。
+  送る前に溜まった入力を捨てる (タイムアウトした前回要求の遅れた応答を、同じ fn の次の要求の応答と取り違えない)。
+- 600 ms で応答が無ければ 1 回だけ送り直す (読み取りと設定値の上書きだけ)。memoryAddrWrite / memoryWrite /
+  memoryWriteEnd は**送り直さない** — memoryWrite は受理ごとに書き込み位置が進むので、応答だけ失われたときに
+  送り直すと 16 B ずれて書かれる。受信機の先が寝ているとタイムアウト → `asleep`
+  (G Pro Wireless は数分触らないと ping も返さなくなる — 実機確認)。
+
+### 6.2 機能表 (実機 — index: feature id)
+
+`Root.ping` (index 0, fn1) → HID++ **4.2**。`Root.getFeature(0x0001)` → FeatureSet、その fn0 = 機能数 (28)、
+fn1(i) = `[id BE, type, version]`。
+
+| index | id | 名前 | index | id | 名前 |
+|---|---|---|---|---|---|
+| 1 | 0001 | FeatureSet | 7 | 8070 | ColorLedEffects |
+| 2 | 0003 | DeviceFwVersion | 8 | 1300 | LedControl |
+| 3 | 0005 | DeviceName | 9 | 8100 | OnboardProfiles |
+| 4 | 1D4B | WirelessDeviceStatus | 10 | 8110 | MouseButtonSpy |
+| 5 | 0020 | (ConfigChange) | 11 | 8060 | ReportRate |
+| 6 | 1001 | BatteryVoltage | 12 | 2201 | AdjustableDpi |
+
+13 以降は type 0x60 / 0x40 (hidden / engineering: 1802 DeviceReset、1803、1805、1806、1811、1830、1890、
+1891、18A1、1801、18B1、1DF3、1E00、1EB0、1863、1E22)。**ドライバは使わない** (触らない)。
+
+### 6.3 実機応答 (params 部分)
+
+| 要求 | 応答 | 意味 |
+|---|---|---|
+| 0005 fn0 / fn1(off) | `1b` / 文字列 | "G Pro Wireless Gaming Mouse"、fn2 → type 3 (mouse) |
+| 0003 fn0 / fn1(e) | 3 entity | e0 = `01 42 4f 54 74 02 00 26` BOT (bootloader)、**e1 = `00 4d 50 4d 15 02 00 26`** type 0 (本体) → `MPM 15.02.B0026` |
+| 1001 fn0 | `0f 4a 00` | 3914 mV、flags 0 (bit7 = 充電中) |
+| 2201 fn1(0) | `00 00 64 e0 32 64 00 00` | 100..25600 を 50 刻み (`0xE000\|step` は前後の値の間の刻み、0 終端) |
+| 2201 fn2(0) | `00 03 20 03 20` | 現在 800 / 既定 800。fn3 = setSensorDpi(sensor, dpi BE) |
+| 8060 fn0 / fn1 | `8b` / `01` | bit n = (n+1) ms 対応 → 1,2,4,8 ms (1000/500/250/125 Hz)。現在 1 ms。fn2 = set(ms) |
+| 8070 fn0 / fn1(z) | `02 00 03 00 04` / `00 00 01 04`・`01 00 02 04` | ゾーン 2 個。fn1 = `[index, location BE, 効果数, …]` — zone 0 = 1 (primary)、zone 1 = 2 (logo)、各 4 効果 |
+| 8100 fn0 | `01 03 01 05 01 08 10 00 ff 0a 04` | memory model 1、profile format 3、macro format 1、プロファイル 5、ROM 1、ボタン 8、セクタ 16 個 × 0x00FF B |
+| 8100 fn2 | `02` | **ホストモード** (G HUB が起動中は常に 2) |
+| 8100 fn4 | `00 00` / `00 01` | getCurrentProfile — ホストモードでは 0、オンボードモードでは**ディレクトリ位置 (1 始まり)** |
+| 8100 fn0xB | `01` | getCurrentDpiIndex = スロット 1 |
+
+電池 % は Solaar と同じ放電カーブ (4186 mV=100 … 3500 mV=0) の線形補間 → 3914 mV ≈ 69%。
+0x1004 UnifiedBattery / 0x1000 BatteryStatus がある機種はそちらを優先 (1004 > 1000 > 1001)。
+
+### 6.4 OnboardProfiles (0x8100)
+
+関数: fn0 記述子、fn1 setOnboardMode(1 = オンボード, 2 = ホスト)、fn2 getOnboardMode、
+fn3 setCurrentProfile(`[0, 位置]`、位置 = ディレクトリの 1 始まり)、fn4 getCurrentProfile (→ params[1])、
+fn5 memoryRead(sector BE, offset BE) → 16 B、fn6 memoryAddrWrite(sector BE, offset BE, len BE)、
+fn7 memoryWrite(16 B)、fn8 memoryWriteEnd、fn0xB getCurrentDpiIndex、fn0xC setCurrentDpiIndex(idx)。
+
+- memoryRead の offset は `sector_size - 16` 以下 (255 B セクタの最後の片は offset 239 で読む)。
+- **CRC**: セクタ末尾 2 B = CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, 反転なし) を
+  `sector_size - 2` B に対して計算し **big-endian** で格納。実機のプロファイル 0x0001 = `ce 92`、
+  ディレクトリ 0x0000 = `40 37` で一致を確認。ROM セクタ (0x01xx) は CRC を持たない (検査しない)。
+- **ディレクトリ** (セクタ 0x0000): 4 B × 行 `[sector BE, enabled, ?]`、0xFFFF で終端。
+  実機 `00 01 01 ff | 00 02 00 ff | 00 03 00 ff | 00 04 00 ff | 00 05 00 ff | ff ff …` →
+  有効なのはプロファイル 1 (セクタ 1) だけ。ROM ディレクトリ 0x0100 = `01 01 01 ff | ff ff` → ROM プロファイル 0x0101
+  (中身はセクタ 1 と同じバイト列)。ディレクトリの CRC が合わなければ未初期化 → ROM を読むだけにして書き込みは断る。
+  ディレクトリは正しくプロファイルセクタの CRC だけ合わない (書き込みの中断など) ときは、マウスと同じく ROM を土台に読み、
+  次の保存で同じユーザーセクタ全体を書き直して元に戻す。
+- **プロファイル** (255 B、libratbag `union hidpp20_internal_profile`):
+
+| offset | 内容 | 実機 (セクタ 1) |
+|---|---|---|
+| 0x00 | レポート間隔 ms | `01` (1000 Hz) |
+| 0x01 / 0x02 | 既定 DPI スロット / DPI シフト時のスロット | `01` / `00` |
+| 0x03..0x0D | DPI × 5 (**little-endian**、0 と 0xFFFF は未使用) | 400 / 800 / 1600 / 3200 / 6400 |
+| 0x0D..0x10 | プロファイル色 | `ff ff ff` |
+| 0x10 / 0x11 | power mode / angle snapping | `ff` / `00` |
+| 0x1C / 0x1E | 省電力 / 電源断タイムアウト | `ff ff` |
+| 0x20 | ボタン割当 4 B × 16 | 下記 |
+| 0x60 | G-shift 側の割当 4 B × 16 | 全 `ff` |
+| 0xA0 | 名前 48 B (全 0xFF = 名前なし) | 全 `ff` |
+| 0xD0 / 0xE6 | LED 11 B × 2 / 代替 LED 11 B × 2 | 両ゾーンとも サイクル 8000 ms |
+| 末尾 2 B | CRC (BE) | `ce 92` |
+
+- **ボタン割当 (4 B)**: `80 01 hi lo` マウスボタン (BE マスク 1 左 / 2 右 / 4 中 / 8 戻る / 16 進む)、
+  `80 02 mods key` キーボード (HID 修飾バイト + keyboard page usage)、`80 03 hi lo` consumer usage (BE)、
+  `90 code 00 00` 特殊 (1 ホイール左 / 2 ホイール右 / 3 DPI+ / 4 DPI− / 5 DPI 循環 / 6 DPI 既定 / 7 DPI シフト /
+  8 プロファイル+ / 9 プロファイル− / 0x0A プロファイル循環 / 0x0B G-shift)、`00 page ? offset` マクロ、`ff ff ff ff` 無効。
+  実機: `80 01 00 01` `80 01 00 02` `80 01 00 04` `80 01 00 08` `80 01 00 10` `90 05 00 00` `80 01 00 08` `80 01 00 10`
+  = 左 / 右 / 中 / 戻る / 進む / DPI 循環 / 戻る / 進む (G Pro Wireless は左右両側にサイドボタン)。
+  型に直して書き戻すと元に戻らない割当 (マクロ・DPI シフト・未知) は `ButtonAction::Unsupported` で
+  生バイトのまま往復させる。G-shift (0x0B) は `ButtonAction::GShift` に読む (割当候補には出さない —
+  G-shift 側の割当 @0x60 は扱わないため)。
+- **LED (11 B)**: 先頭がモード。0x00 消灯 / 0x01 固定 (RGB @1..4) / 0x03 サイクル (周期 ms BE @6..8、輝度 @8、0 = 100) /
+  0x0A 呼吸 (RGB @1..4、周期 BE @4..6、波形 @6、輝度 @7)。他に 0x04 color wave / 0x05 starlight / 0x0B ripple /
+  0x0C custom があるが UI には出さない。アプリの速度目盛り 1–20 ⇔ 周期 (21 − 速度) × 1000 ms。
+  代替 LED (0xE6) は使われている (全 0xFF でない) ときだけ同じ値にそろえる。libratbag は常に書くが、
+  G HUB は未使用のまま 0xFF で残す (実機) ので、それに合わせて触らない。
+
+### 6.5 書き込み手順 (実機検証済み)
+
+セクタ丸ごとの read-modify-write — 毎回実機から読み、知らないバイトはそのまま残す:
+1. 現在のプロファイルを読む (オンボードモード = getCurrentProfile の位置、ホストモード = ディレクトリ最初の有効行)。
+2. 変更 → CRC を付け直す → memoryAddrWrite(sector, 0, size) → 16 B ずつ memoryWrite (最後の片は 0 埋め) → memoryWriteEnd。
+3. 反映: オンボードモードなら setCurrentProfile(同じ位置) で読み込み直し、setCurrentDpiIndex で DPI スロットを戻す。
+   ホストモードでは保存だけ。即時に効く同等の設定 (setSensorDpi・setReportRate) があれば送り、失敗は無視する。
+   再読込ありで書いた値がすぐ効くことは実機で確認済み。再読込なしで効くかは試していない (`mod.rs` の `make_live` 1 か所)。
+
+設定の保存先 (`onboard_mode`) は UI に出す。**G HUB は起動中マウスをホストモードに切り替える**ので、
+このアプリで書いた設定が効くのはオンボードモードのとき (G HUB を終了するか、保存先をオンボードにする)。
+
+### 6.6 検証範囲
+
+- 実機で確認 (読み取り): 機能表、名前、FW、電池 (電圧)、DPI 範囲、ポーリング候補、LED ゾーン位置、
+  オンボード記述子・モード・DPI スロット、ディレクトリとプロファイルのセクタ (CRC 一致)、ボタン割当・LED のデコード。
+  `hidppread` が `connect()` → scan → driver の経路でこれらを表示する。
+- 実機で確認 (書き込み、2026-11-29、G Pro Wireless / c539、G HUB 起動中)。`hidppread` の書き込みフラグで
+  apply し、ドライバとは別経路の読み取り専用プローブ (`hidppprobe`) でセクタ 1 と動作中の値を読み直した:
+  - ホストモード: `--dpi 4 6450 --rate 500 --button 7 key:05 --led 1 fixed:FF0000` → セクタ 1 の差分は
+    @0 `01→02`、@0x0B `00 19→32 19` (6450 LE)、@0x3C `80 01 00 10→80 02 00 05`、@0xDB の LED が `01 ff 00 00 …`、
+    CRC `ce 92→51 af` で、それ以外のバイトは不変。代替 LED (0xE6..) は 0xFF のまま。動作中のレート (8060 fn1)
+    は `01→02` に変わった (ホストモードの即時反映)。逆の操作で戻すと、セクタ 1 はバックアップとバイト単位で一致した。
+  - オンボードモード: `--mode onboard` → 8100 fn2 = `01`、getCurrentProfile = `00 01`。`--dpi 1 850` (使用中のステージ)
+    → 2201 fn2 = `03 52` (850) で即時に効き、DPI スロットは 1 のまま。`--active 2` → 2201 fn2 = `06 40` (1600)、
+    fn0xB = `02`。元に戻してホストモードへ戻し、セクタ 1 がバックアップと一致することを確認した。
+- 単体テスト (`profile.rs`/`link.rs`/`mod.rs`): 実機セクタをフィクスチャにした CRC・デコード・
+  割当の byte-for-byte 往復・DPI 変更で他のバイトが変わらないこと・応答の照合。
+- **未検証**: ボタン・ライティングを書き換えた後の実際の動作 (押下・点灯は目視していない。保存バイトだけ確認)、
+  再読込なしで効くか、代替 LED の意味、休眠→覚醒の遷移 (アプリ上の caps 取り直し)、
+  c539 以外の受信機 (C53A/C53D/C53F/C545/C547/C54D) と有線 PID (libratbag の機種表から生成)、
+  0x8061 ExtendedAdjustableReportRate (2K 以上) の機種、プロファイル形式 1/2/4/5 の実物。
+- 対象外: マクロ、G-shift (割当候補と G-shift 側の割当 @0x60)、プロファイル名、DPI シフト、HID++ 1.0 の旧機種、
+  DFU/ファーム更新。G600 (046d:c24a) は HID++ ではなく独自の feature report で話す (§7)。
+
+## 7. Logicool G600 — 046d:c24a (有線、独自 feature report)
+
+G600 は HID++ を話さない (HID++ の FF00 コレクションを持たない)。公式は常駐アプリ G HUB / LGS で Web 版は無い。
+プロトコルは **libratbag** (`src/driver-logitech-g600.c`、MIT) を参考にし、実機で読み取りと書き込みの往復を確かめた (2026-11-29、§7.5)。
+ドライバは `crates/devhub-hid/src/g600.rs` (純粋なコーデック・caps・ドライバ・テストの 1 ファイル)。
+生プローブ `examples/g600probe.rs` (読み取りのみ)、ドライバ経路の確認 `examples/hidppread.rs -- --pid c24a`。
+
+### 7.1 トランスポート
+
+- HID コレクション: if=0 `0001:02` (マウス)、if=1 `0001:06` (キーボード) と **`FF80:80`** (設定用、パス `...MI_01&Col02...`)。
+  registry は FF80:80 だけを開く。
+- 使うのは feature report だけ (GET_FEATURE / SET_FEATURE、先頭バイト = report id):
+
+| id | 長さ | 内容 |
+|---|---|---|
+| 0xF0 | 4 B | 現在のプロファイルと DPI スロット (読み)、その切り替え (書き) |
+| 0xF3 / 0xF4 / 0xF5 | 154 B | プロファイル 0 / 1 / 2 |
+
+レポート記述子 (FF80:80、実機) では feature が F0 (3 B)・F1 (7 B)・F2 (4 B)・F3–F5 (153 B)・F6 (7 B)、
+input が 0x80 (5 B)・F6 (7 B)・F7 (31 B)。長さはすべて report id を除く。全項目が logical max 0xA4 だが、
+実機のプロファイルには 0xFF (色) も入っており、書き込みでも弾かれない。
+
+- G HUB の起動中でも読める (G HUB のフィルタードライバは MI_00 側にあり、hidapi は FF80:80 を開いて feature report を取れる)。
+- 有線だけなので休眠の扱いは無い。機能の問い合わせも無いので caps は固定。
+
+### 7.2 0xF0 (現在の状態)
+
+- 読み: `[f0, v, 00, 00]`。v の bit 0 = **ホストモード**、bit 1..2 = DPI スロット (0 始まり)、
+  bit 4..7 = プロファイル (0 始まり)、bit 3 は不明。実機 `f0 19 00 00` → ホストモード、プロファイル 1、スロット 0。
+- 書き (libratbag): DPI スロット `[f0, 0x40 | (slot << 1), 00, 00]`、プロファイル `[f0, 0x80 | (profile << 4), 00, 00]`。
+- ホストモード (実機で確認、2026-11-29): G HUB が起動中に立てる。この間、本体は G9–G20 などのキー割り当てを
+  出さず G HUB に任せるので、G HUB を終了するとサイドボタンが反応しなくなる。`0x41` で入り (スロットは変わらない、
+  `0x43` は無視)、スロット切替 (`0x40 | slot << 1`) で抜ける。抜けると (`0x18`) G9–G20 が本体の割り当て
+  (1〜0・-・=) を出すことを、G HUB を終了した状態で確かめた。ドライバは `onboard_mode` 設定
+  (1 = オンボード、2 = ホスト) として出し、DPI スロットを切り替えるときはモードを元のまま保つ。
+  プロファイル切替では `0x09` (プロファイル 0) / `0x19` (プロファイル 1) / `0x28` (プロファイル 2) と読める。
+
+### 7.3 プロファイル (154 B、libratbag `struct logitech_g600_profile_report`)
+
+| offset | 内容 | 実機 0xF3 | 実機 0xF4 / 0xF5 |
+|---|---|---|---|
+| 0 | report id | `f3` | `f4` / `f5` |
+| 1..4 | LED の RGB | 000000 | 00ffff |
+| 4 | LED のパターン (0 固定 / 1 呼吸 / 2 サイクル) | 0 | 0 |
+| 5 | LED の周期 (秒。libratbag は 15 で頭打ち) | 4 | 4 |
+| 6..11 | 不明 | 0 | 0 |
+| 11 | レポートレート v (Hz = 1000 / (v + 1)、0..7 = 1000/500/333/250/200/166/142/125) | 0 (1000 Hz) | 0 |
+| 12 | DPI シフト値 (DPI / 50、0 = なし) | 0 | 0 |
+| 13 | 既定 DPI スロット (**1 始まり**。未使用のプロファイルにある 0 はスロット 1 として扱う) | 1 | 0 |
+| 14..18 | DPI × 4 (DPI / 50、0 = 無効。200..8200 = 0x04..0xA4) | 800 / 1200 / 1600 / 3200 | 1200 だけ |
+| 18..31 | 不明 | 0 | 0 |
+| 31 (0x1F) | ボタン割当 3 B × 20 (G1–G20) | 下記 | 0xF3 と同じ |
+| 91 (0x5B) | G-shift 中の色 (RGB) | 000000 | 00ffff |
+| 94 (0x5E) | G-shift 側のボタン割当 3 B × 20 | 下記 | 0xF3 と同じ |
+
+- 3 枚とも G-shift 中の色が LED の色と一致する → 書き手 (G HUB/LGS) はそろえている。ドライバも LED を書くときに
+  同じ色へそろえる (libratbag も同じ)。
+- **ボタン割当 `[code, modifier, key]`**: 0x01–0x05 = マウスボタン 1–5 (左 / 右 / 中 / 戻る / 進む)、0x11 DPI+、0x12 DPI−、
+  0x13 DPI 循環、0x14 プロファイル循環、0x15 DPI シフト (押している間 @12 の DPI)、0x17 G-shift (押している間 G-shift 側の割当)、
+  code 0x00 + modifier/key = キーボード (modifier = HID 修飾バイト、key = keyboard page usage)、`00 00 00` = 未割り当て。
+  表に無い code・余計なバイト付き・DPI シフト値が 0 のプロファイルの DPI シフトは `ButtonAction::Unsupported` で
+  生バイトのまま往復させる。DPI シフト値はプロファイルに 1 つだけで、DPI シフトを割り当てたボタンすべてが共有する
+  (アプリで DPI シフトを書くと、ほかの DPI シフトボタンの値も変わる)。
+- 実機 0xF3 の割当: G1–G8 = 左 / 右 / 中 / 戻る / 進む / G-shift / DPI 循環 / プロファイル循環、G9–G20 = `1`–`0` `-` `=`
+  (usage 1e–27, 2d, 2e)。G-shift 側も同じ並びで、G9–G20 だけ Ctrl (modifier 0x01) 付き。
+- UI のボタンスロットは 40 個: 0..20 = 通常 (G1–G20)、20..40 = G-shift 側 (「G-shift + G1 左ボタン」…)。
+  割当候補に `ButtonActionKind::GShift` を出す。
+- UI のライト: 消灯の設定は無いので、消灯 = 固定色 000000 として読み書きする。速度目盛り 1–15 ⇔ 周期 (16 − 速度) 秒
+  (15 = 最速の 1 秒)。固定色では周期のバイトを書き換えない。明るさの設定は無い (`brightness_max` 0 → UI は明るさの行を出さない)。
+
+### 7.4 書き込み手順 (実機検証済み)
+
+**プロファイルを SET_FEATURE した後、約 0.5 秒は GET_FEATURE を送ってはいけない。** G600 は受け取った report を
+裏でフラッシュへ書いていて、その間に GET が来ると、応答を組み立てるバッファで書きかけのデータが 1 バイトずれ、
+ずれたまま保存される (以後そのプロファイルの G-shift 側などが壊れる)。実機で測った値 (非アクティブ・アクティブどちらも同じ):
+
+| SET から GET までの間隔 | 結果 |
+|---|---|
+| 約 50 ms | byte 4 以降が 1 バイトずれて保存 (GET の応答自体は正しく見える) |
+| 250 ms | byte 79 付近以降がずれて保存 |
+| 500 ms / 1000 ms / 2000 ms | 壊れない |
+
+SET の直後に 0xF0 を SET するのは問題なかった。ドライバはプロファイルを書いたら 1 秒 (500 ms の 2 倍)、
+次の要求 (GET・SET とも) を止める (`g600.rs` の `SETTLE`)。G HUB など別のプログラムがこの間に GET すると
+同じ壊れ方をし得る (未確認)。libratbag で報告されている G600 の G-shift 側の割当が化ける不具合
+(piper #1080) も、同じ原因と考えられる (推測)。
+
+プロファイル 1 枚丸ごとの read-modify-write — 毎回実機から読み、知らないバイトはそのまま残す:
+1. GET 0xF0 → 現在のプロファイル p と DPI スロット。GET 0xF3 + p。
+2. 変更を当てる → SET_FEATURE で 154 B をそのまま書く → 1 秒待つ。
+3. DPI スロットを 0xF0 で送り直す (libratbag と同じ)。ふつうは今のスロット、DPI ステージの変更では
+   既定スロットを今のステージにそろえてそのスロット、`ActiveStage` では既定スロットを書き換えてそのスロット。
+
+アプリが編集するのは常に現在のプロファイル。プロファイルの切り替えは 0xF0 のプロファイル書き込みの後、
+切り替え先の既定スロットを送る (libratbag と同じ)。
+
+### 7.5 検証範囲
+
+- 実機で確認 (読み取り、2026-11-29、G HUB 起動中): 3 枚のプロファイルと 0xF0、上の表のデコード。
+  `hidppread --pid c24a` が `connect()` → scan → driver の経路で caps と現在のプロファイル (0xF4) の状態を表示する。
+- 実機で確認 (書き込み、2026-11-29、G HUB 起動中)。`hidppread --pid c24a` の書き込みフラグで apply し、
+  読み取り専用の `g600probe` で読み直した:
+  - `--rate 500 --dpi 1 1600 --button 19 key:2f --button 39 gshift --button 6 dpi-shift:800 --led 0 breathe:FF8000:13`
+    → 0xF4 の差分は @1..5 `ff 80 00 01 03` (LED)、@11 `01`、@12 `10`、@13 `00→01`、@15 `20`、@49 `13→15`、
+    @90 `2e→2f`、@91..93 `ff 80 00` (G-shift 中の色)、@151 `17 00 00` だけ。0xF0・0xF3・0xF5 は不変。
+  - `--active 1` → 0xF0 `1b`、`--active 0` → `19`。`--profile 0` → `09`、`--profile 1` → `19`。
+  - 最後に 0xF4 をバックアップのバイト列で書き戻し、4 つの report がバックアップとバイト単位で一致した。
+- 単体テスト (`g600.rs`): 実機の 3 枚をフィクスチャにしたデコード、全ボタン割当の byte-for-byte 往復、
+  DPI・ボタン・LED・レートの変更でほかのバイトが変わらないこと、0xF0 の解釈。
+- **未検証**: 書き換えた後の実際の動作 (キー出力・DPI・LED の見た目は確認していない。保存バイトと 0xF0 だけ)、
+  G HUB が後から上書きしないか、byte 6..11 / 18..31 の意味、0xF0 の bit 3 の意味。
+- 対象外: マクロ、G-shift 中の色を LED と別に設定すること、DPI シフト値をボタンごとに変えること、プロファイル名。

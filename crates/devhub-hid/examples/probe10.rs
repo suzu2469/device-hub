@@ -67,6 +67,7 @@ fn hue(i: usize) -> [u8; 3] {
     [(b * 255.0) as u8, (g * 255.0) as u8, (r * 255.0) as u8]
 }
 
+#[allow(clippy::needless_range_loop)]
 fn main() {
     let api = hidapi::HidApi::new().unwrap();
     let d = open(&api).expect("SU66 が見つからない");

@@ -429,6 +429,7 @@ impl AtkDriver {
             Media(_) => return Err(HubError::Unsupported("media button")),
             ProfileCycle => return Err(HubError::Unsupported("profile cycle")),
             ScrollModeToggle => return Err(HubError::Unsupported("scroll-mode toggle")),
+            GShift => return Err(HubError::Unsupported("G-shift")),
             Unsupported { .. } => return Err(HubError::Unsupported("raw action")),
         })
     }

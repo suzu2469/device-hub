@@ -56,6 +56,7 @@ fn cmd(d: &hidapi::HidDevice, grp: u8, sub: u8, args: &[u8]) -> Option<Vec<u8>> 
 }
 
 /// 横方向に流れるレインボー波のフレーム (135 セル、位相 t)
+#[allow(clippy::needless_range_loop)]
 fn wave(t: f32) -> [[u8; 4]; 135] {
     let mut buf = [[0u8; 4]; 135];
     for i in 0..135 {

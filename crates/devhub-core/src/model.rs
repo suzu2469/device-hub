@@ -72,6 +72,12 @@ pub enum DriverKind {
     Atk,
     /// www.lamzu.net / Aurora 系 (64B feature report、if2 FFFF:00)。
     Lamzu,
+    /// Logicool (Logitech) HID++ 2.0 (FF00:02 の long report 0x11。機能は実行時に列挙し、
+    /// 永続設定はオンボードプロファイル 0x8100 に書く)。
+    Hidpp,
+    /// Logicool G600 の独自 feature report (HID++ ではない。FF80:80 の 0xF0 = 現在の
+    /// プロファイル/DPI、0xF3–0xF5 = プロファイル 3 枚)。
+    G600,
     /// 未割り当て (検出だけできる)。
     Unsupported,
 }
@@ -563,6 +569,9 @@ pub enum ButtonAction {
     ProfileCycle,
     /// 上下ロール (ホイール方向) の切替。
     ScrollModeToggle,
+    /// 押している間、ボタン全体が G-shift レイヤーの割り当てに切り替わる (Logicool)。
+    /// G-shift 側の割り当ては、ドライバが別のボタンスロットとして `MouseCaps::buttons` に並べる。
+    GShift,
     /// デバイスに記録されているがアプリが解釈できない割当。
     /// 表示と往復保存はできるが、新規割当の候補には出さない。
     Unsupported {
@@ -586,6 +595,7 @@ pub enum ButtonActionKind {
     PollingCycle,
     ProfileCycle,
     ScrollModeToggle,
+    GShift,
 }
 
 impl ButtonAction {
@@ -601,6 +611,7 @@ impl ButtonAction {
             ButtonAction::PollingCycle => ButtonActionKind::PollingCycle,
             ButtonAction::ProfileCycle => ButtonActionKind::ProfileCycle,
             ButtonAction::ScrollModeToggle => ButtonActionKind::ScrollModeToggle,
+            ButtonAction::GShift => ButtonActionKind::GShift,
             // 候補に出さない: 表示用に Disabled として扱う。
             ButtonAction::Unsupported { .. } => ButtonActionKind::Disabled,
         }
@@ -984,6 +995,8 @@ pub struct LightArea {
     pub id: u8,
     pub name: String,
     pub effects: Vec<LightEffect>,
+    /// 明るさの最大値 (`LightingState::brightness` は 0..=これ)。
+    /// **0 = 明るさを調整できない** — UI は明るさの行を出さず、プレビューは最大輝度で描く。
     pub brightness_max: u8,
     pub speed_max: u8,
     /// 方向の選択肢 (空なら無し)。

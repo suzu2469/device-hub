@@ -24,6 +24,8 @@
 | HTX Ultra | 33E4:5608, 5617, 5618, 5619 | FF02 / 02 (推定) | Mousefit | www.mouse.fit | 機種表から登録 / 未検証 |
 | ATK F1 V3 ULTIMATE+ | 実機依存 | 16B 中継 | `atk.rs` | ATK HUB | **有線+ドングル実機検証済** (AGENTS.md の現状を参照) |
 | LAMZU MAYA X V2 | 249b/実機依存 | feature report | `lamzu.rs` | LAMZU Aurora | プロトコル実装あり・一部未検証 (LAMZU_MAYA_X_V2_AUDIT2.md) |
+| Logicool G Pro Wireless (LIGHTSPEED) | 受信機 046D:C539 (C53A/C53D/C53F/C545/C547/C54D と有線 31 PID は機種表から登録) | FF00 / 02 | Hidpp (`hidpp/`、HID++ 2.0) | なし (G HUB) | **実機検証済** (名前・FW・電池・DPI・ポーリング・ボタン/LED の保存バイト・保存先切替。PROTOCOL_NOTES §6.6)。ボタン/LED 変更後の実動作は未目視 |
+| Logicool G600 | 046D:C24A (有線) | FF80 / 80 | G600 (`g600.rs`、独自 feature report) | なし (G HUB) | **実機検証済** (プロファイル 3 枚・0xF0・40 ボタン (G-shift 側を含む)・LED・ポーリング・DPI の保存バイト、プロファイル/DPI 切替。書き込み後 1 秒は GET しない — PROTOCOL_NOTES §7.4)。書き換え後の実動作は未目視 |
 
 **接続方式でプロトコルが変わる点に注意**: mouse.fit の新プロトコル (64B feature report) は
 有線機種専用 — 8K ドングルは Windows の feature report を一切持たず、ドングル経由は

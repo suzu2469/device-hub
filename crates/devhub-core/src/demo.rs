@@ -43,6 +43,7 @@ impl DemoHub {
             )),
             Arc::new(DemoDriver::dac()),
             Arc::new(DemoDriver::lamzu()),
+            Arc::new(DemoDriver::g600()),
         ];
         drivers.shrink_to_fit();
         Self {
@@ -259,6 +260,37 @@ impl DemoDriver {
             saved: Mutex::new(Default::default()),
             factory: dac_state(&caps),
             caps,
+            born: Instant::now(),
+        }
+    }
+
+    /// Logicool G600 (046d:c24a、有線) — 契約の G-shift と明るさなしライトの見本。
+    fn g600() -> Self {
+        let caps = g600_caps();
+        let state = g600_state();
+        Self {
+            info: DeviceInfo {
+                id: DeviceId("demo:g600".into()),
+                kind: DeviceKind::Mouse,
+                name: "G600".into(),
+                vendor: "Logicool".into(),
+                model: "logi-g600".into(),
+                vid: 0x046D,
+                pid: 0xC24A,
+                transport: Transport::Wired,
+                firmware: None,
+                dongle_firmware: None,
+                serial: None,
+                driver: DriverKind::G600,
+                battery: None,
+                supported: true,
+                asleep: false,
+                board_id: None,
+            },
+            caps,
+            state: Mutex::new(state.clone()),
+            saved: Mutex::new(Default::default()),
+            factory: state,
             born: Instant::now(),
         }
     }
@@ -1580,6 +1612,170 @@ fn lamzu_state(caps: &Capabilities) -> DeviceState {
         }),
         keyboard: None,
         lighting: BTreeMap::new(),
+        peq: None,
+    }
+}
+
+// ====================================================================== Logicool G600 (独自 feature report)
+
+/// G600 の 20 ボタン (G1–G20)。G-shift 側はこの後ろに「G-shift + 名前」で 20 個並ぶ。
+const G600_BUTTONS: [&str; 20] = [
+    "G1 左ボタン",
+    "G2 右ボタン",
+    "G3 ホイールクリック",
+    "G4 ホイール左",
+    "G5 ホイール右",
+    "G6 薬指ボタン",
+    "G7 ホイール後ろ (前)",
+    "G8 ホイール後ろ (後)",
+    "G9 サイド 1",
+    "G10 サイド 2",
+    "G11 サイド 3",
+    "G12 サイド 4",
+    "G13 サイド 5",
+    "G14 サイド 6",
+    "G15 サイド 7",
+    "G16 サイド 8",
+    "G17 サイド 9",
+    "G18 サイド 10",
+    "G19 サイド 11",
+    "G20 サイド 12",
+];
+
+/// devhub-hid の G600 ドライバと同じ形の caps — G-shift レイヤーを後半 20 スロットに並べ、
+/// ライトは明るさ調整なし (`brightness_max` 0)。
+fn g600_caps() -> Capabilities {
+    let mut c = Capabilities::empty();
+    c.settings.push(
+        SettingSpec::choice(
+            "polling",
+            section::PERFORMANCE,
+            "ポーリングレート",
+            opts(&[
+                (125, "125"),
+                (142, "142"),
+                (166, "166"),
+                (200, "200"),
+                (250, "250"),
+                (333, "333"),
+                (500, "500"),
+                (1000, "1K"),
+            ]),
+        )
+        .help("マウスの報告頻度 (Hz)。現在のプロファイルに保存します"),
+    );
+    c.mouse = Some(MouseCaps {
+        dpi_min: 200,
+        dpi_max: 8200,
+        dpi_step: 50,
+        min_stages: 1,
+        max_stages: 4,
+        xy_split: false,
+        stage_colors: false,
+        stage_toggle: false,
+        buttons: G600_BUTTONS
+            .iter()
+            .map(|n| n.to_string())
+            .chain(G600_BUTTONS.iter().map(|n| format!("G-shift + {n}")))
+            .map(|name| ButtonSlot { name })
+            .collect(),
+        button_kinds: vec![
+            ButtonActionKind::Disabled,
+            ButtonActionKind::Mouse,
+            ButtonActionKind::Dpi,
+            ButtonActionKind::Key,
+            ButtonActionKind::ProfileCycle,
+            ButtonActionKind::GShift,
+        ],
+        require_left_click: true,
+        macros: None,
+        live_buttons: vec![],
+        adaptive_dpi: None,
+    });
+    c.profiles = Some(ProfileCaps {
+        count: 3,
+        renamable: false,
+    });
+    c.lighting = vec![LightArea {
+        id: 0,
+        name: "ライト".into(),
+        effects: vec![
+            LightEffect::new(0x00, "固定色").color().still(),
+            LightEffect::new(0x01, "呼吸").color(),
+            LightEffect::new(0x02, "カラーサイクル"),
+        ],
+        brightness_max: 0,
+        speed_max: 15,
+        directions: vec![],
+        switchable: true,
+        zones: vec![],
+        per_key: false,
+        direct_drive: false,
+        live_readback: false,
+    }];
+    c
+}
+
+/// 実機 G600 のプロファイル 0 (0xF3) と同じ割り当て: G9–G20 は 1–0・-・=、G-shift 側は Ctrl 付き。
+fn g600_state() -> DeviceState {
+    let layer = |mods: u8| {
+        let mut v = vec![
+            ButtonAction::Mouse(MouseFn::Left),
+            ButtonAction::Mouse(MouseFn::Right),
+            ButtonAction::Mouse(MouseFn::Middle),
+            ButtonAction::Mouse(MouseFn::Back),
+            ButtonAction::Mouse(MouseFn::Forward),
+            ButtonAction::GShift,
+            ButtonAction::Dpi(DpiFn::Cycle),
+            ButtonAction::ProfileCycle,
+        ];
+        v.extend(
+            (0x1Eu16..=0x27)
+                .chain([0x2D, 0x2E])
+                .map(|usage| ButtonAction::Key(KeyStroke { mods, usage })),
+        );
+        v
+    };
+    let mut buttons = layer(0);
+    buttons.extend(layer(mods::LCTRL));
+    DeviceState {
+        profile: ProfileState {
+            active: 0,
+            names: vec![String::new(); 3],
+        },
+        settings: BTreeMap::from([("polling".to_string(), SettingValue::Choice(1000))]),
+        mouse: Some(MouseState {
+            stages: [800, 1200, 1600, 3200]
+                .iter()
+                .map(|&x| DpiStage {
+                    x,
+                    y: None,
+                    color: Rgb::default(),
+                    enabled: true,
+                })
+                .collect(),
+            active_stage: 0,
+            buttons,
+            macros: vec![],
+            adaptive: None,
+        }),
+        keyboard: None,
+        lighting: BTreeMap::from([(
+            0,
+            LightingState {
+                on: true,
+                effect: 0x00,
+                color: Rgb::hex(0x00ffff),
+                brightness: 0,
+                speed: 12,
+                direction: 0,
+                per_key: BTreeMap::new(),
+                zone_on: vec![],
+                palette: vec![],
+                palette_sel: 0,
+                color_correction: None,
+            },
+        )]),
         peq: None,
     }
 }
