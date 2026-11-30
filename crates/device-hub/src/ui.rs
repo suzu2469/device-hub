@@ -204,9 +204,9 @@ pub fn sync_dot(pending: bool) -> Div {
 
 pub fn battery_pill(pct: u8, charging: bool) -> Div {
     let p = theme::pal();
-    // 4 段階の残量アイコン。充電中は稲妻、20% 以下は橙、10% 以下は赤 (段階はトレイと共通)。
-    use crate::battery_icon::BatteryLevel::*;
-    let (ic, c) = match crate::battery_icon::battery_level(pct, charging) {
+    // 4 段階の残量アイコン。充電中は稲妻、20% 以下は橙、10% 以下は赤 (段階はタスクバーと共通)。
+    use crate::taskbar_battery::BatteryLevel::*;
+    let (ic, c) = match crate::taskbar_battery::battery_level(pct, charging) {
         Charging => ("battery-charging", p.ok),
         Critical => ("battery-warning", p.danger),
         Low => ("battery", p.warn),

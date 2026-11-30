@@ -531,7 +531,11 @@ impl Shell {
                         }
                         let batteries = this.tray_batteries();
                         crate::resident::set_tooltip(&this.tray_tip(&batteries));
-                        crate::resident::set_battery_icons(&batteries);
+                        crate::resident::set_taskbar_batteries(if this.prefs.taskbar_battery {
+                            batteries
+                        } else {
+                            vec![]
+                        });
                     })
                     .is_ok();
                 if !alive {
@@ -1638,17 +1642,17 @@ impl Shell {
             .map(|k| k.layout.len())
     }
 
-    /// 残量が分かっている電池つきデバイス (トレイのアイコンとツールチップ用)。
-    fn tray_batteries(&self) -> Vec<crate::battery_icon::BatteryTip> {
+    /// 残量が分かっている電池つきデバイス (タスクバーの帯とトレイのツールチップ用)。
+    fn tray_batteries(&self) -> Vec<crate::taskbar_battery::BatteryTip> {
         self.hub
             .sessions
             .values()
             .filter(|s| s.caps.as_ref().is_some_and(|c| c.battery))
             .filter_map(|s| {
                 let b = s.info.battery?;
-                Some(crate::battery_icon::BatteryTip {
-                    key: s.info.id.0.clone(),
+                Some(crate::taskbar_battery::BatteryTip {
                     name: s.info.name.clone(),
+                    kind: s.info.kind,
                     percent: b.percent?,
                     charging: b.charging,
                     asleep: s.info.asleep,
@@ -1657,7 +1661,7 @@ impl Shell {
             .collect()
     }
 
-    fn tray_tip(&self, batteries: &[crate::battery_icon::BatteryTip]) -> String {
+    fn tray_tip(&self, batteries: &[crate::taskbar_battery::BatteryTip]) -> String {
         if batteries.is_empty() {
             "Device HUB".into()
         } else {

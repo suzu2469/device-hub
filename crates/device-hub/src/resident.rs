@@ -6,8 +6,8 @@
 //! - **タスクトレイ**: 専用スレッドに隠しウィンドウ + `Shell_NotifyIconW`。
 //!   左クリック/ダブルクリックで窓を開き、右クリックでメニュー (開く / 終了)。
 //!   エクスプローラー再起動 (`TaskbarCreated`) でアイコンを付け直す。
-//!   電池を持つデバイスごとに、残量の数字を描いたアイコンも出す (`set_battery_icons`、
-//!   絵と差分は `battery_icon`)。クリックの扱いはアプリのアイコンと同じ。
+//! - **タスクバーの電池残量**: トレイスレッドがタスクバーに差し込んだ子ウィンドウも持つ
+//!   (`set_taskbar_batteries` → `taskbar_battery::sync`)。クリックで窓を開く。
 //! - **閉じても常駐**: 窓の × は `on_window_should_close` で横取りして隠すだけ。
 //!   デバイスのワーカー・プロセス監視 (自動プロファイル)・電池ポーリングは動き続ける。
 //!
@@ -60,6 +60,11 @@ fn post(r: Request) {
     REQUEST.store(v, Ordering::Release);
 }
 
+/// 窓を開く依頼 (タスクバーの帯のクリック)。
+pub(crate) fn request_show() {
+    post(Request::Show);
+}
+
 /// トレイアイコンが出ているか (出ていないのに隠すと戻せないので、隠す前に確認する)。
 pub fn tray_active() -> bool {
     TRAY_UP.load(Ordering::Acquire)
@@ -80,8 +85,7 @@ pub fn should_hide_on_close() -> bool {
 #[cfg(windows)]
 mod imp {
     use super::*;
-    use crate::battery_icon::{self, BatteryTip, Look, Op, Shown};
-    use std::collections::BTreeMap;
+    use crate::taskbar_battery::{self, BatteryTip};
     use std::ffi::c_void;
     use std::sync::Mutex;
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -98,10 +102,10 @@ mod imp {
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, FindWindowW,
         DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, IsIconic, IsWindowVisible,
         LoadIconW, LoadImageW, PostMessageW, RegisterClassW, RegisterWindowMessageW,
-        SetForegroundWindow, ShowWindow, TrackPopupMenu, TranslateMessage, IDI_APPLICATION,
+        SendMessageTimeoutW, SetForegroundWindow, ShowWindow, TrackPopupMenu, TranslateMessage, IDI_APPLICATION,
         IMAGE_ICON, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, MSG, SM_CXSMICON, SM_CYSMICON,
         SW_HIDE, SW_RESTORE, SW_SHOW, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CONTEXTMENU,
-        WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+        WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW, SMTO_ABORTIFHUNG,
     };
 
     const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -111,11 +115,23 @@ mod imp {
     const ID_QUIT: usize = 2;
 
     static TASKBAR_CREATED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    /// 出ている電池アイコン (uID → 絵・ツールチップ・HICON)。UI スレッドとトレイスレッドが触る。
-    static BATTERY: Mutex<BTreeMap<u32, Shown>> = Mutex::new(BTreeMap::new());
+    /// トレイスレッドにタスクバーの帯を合わせさせる (中身は `TASKBAR_WANT`)。
+    const WM_STRIP: u32 = WM_APP + 2;
+    /// タスクバーに出したい電池 (UI スレッドが書き、トレイスレッドが読む)。
+    static TASKBAR_WANT: Mutex<Vec<BatteryTip>> = Mutex::new(Vec::new());
 
-    fn battery_shown() -> std::sync::MutexGuard<'static, BTreeMap<u32, Shown>> {
-        BATTERY.lock().unwrap_or_else(|p| p.into_inner())
+    fn taskbar_want() -> std::sync::MutexGuard<'static, Vec<BatteryTip>> {
+        TASKBAR_WANT.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// トレイスレッドで: 帯を `TASKBAR_WANT` に合わせる。
+    fn sync_strip() {
+        let light = taskbar_battery::light_taskbar();
+        let cells: Vec<_> = taskbar_want()
+            .iter()
+            .map(|t| taskbar_battery::cell(t, light))
+            .collect();
+        taskbar_battery::sync(&cells);
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -176,76 +192,13 @@ mod imp {
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
     }
 
-    /// 残量の数字のアイコン (描けなければ 0 = 空のアイコン)。
-    fn draw(look: &Look) -> isize {
-        let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as usize;
-        battery_icon::render_mask(size, &look.text)
-            .and_then(|m| battery_icon::icon_from_bgra(size, &battery_icon::colorize(&m, look)))
-            .unwrap_or(0)
-    }
-
-    fn add_battery(hwnd: HWND, uid: u32, s: &Shown) -> bool {
-        let mut nid = tray_data(hwnd);
-        nid.uID = uid;
-        nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-        nid.uCallbackMessage = WM_TRAY;
-        nid.hIcon = s.icon as _;
-        put_tip(&mut nid, &s.tip);
-        unsafe { Shell_NotifyIconW(NIM_ADD, &nid) != 0 }
-    }
-
-    /// 電池アイコンを `tips` に合わせる (UI ティックから毎回呼ぶ。変化が無ければ何もしない)。
-    pub fn set_battery_icons(tips: &[BatteryTip]) {
-        let Some(hwnd) = tray_hwnd() else {
-            return;
-        };
-        let mut shown = battery_shown();
-        for op in battery_icon::plan(&shown, tips, battery_icon::light_taskbar()) {
-            match op {
-                Op::Add { uid, look, tip } => {
-                    let icon = draw(&look);
-                    let s = Shown { look, tip, icon };
-                    if add_battery(hwnd, uid, &s) {
-                        shown.insert(uid, s);
-                    } else {
-                        battery_icon::destroy(icon);
-                    }
-                }
-                Op::Update { uid, look, tip } => {
-                    let Some(s) = shown.get_mut(&uid) else {
-                        continue;
-                    };
-                    let mut nid = tray_data(hwnd);
-                    nid.uID = uid;
-                    nid.uFlags = NIF_TIP;
-                    put_tip(&mut nid, &tip);
-                    let redrawn = look.map(|l| (draw(&l), l));
-                    if let Some((icon, _)) = &redrawn {
-                        nid.uFlags |= NIF_ICON;
-                        nid.hIcon = *icon as _;
-                    }
-                    let ok = unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) != 0 };
-                    match redrawn {
-                        Some((icon, l)) if ok => {
-                            battery_icon::destroy(std::mem::replace(&mut s.icon, icon));
-                            s.look = l;
-                        }
-                        Some((icon, _)) => battery_icon::destroy(icon),
-                        None => {}
-                    }
-                    if ok {
-                        s.tip = tip;
-                    }
-                }
-                Op::Remove(uid) => {
-                    if let Some(s) = shown.remove(&uid) {
-                        let mut nid = tray_data(hwnd);
-                        nid.uID = uid;
-                        unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
-                        battery_icon::destroy(s.icon);
-                    }
-                }
-            }
+    /// タスクバーの電池を `tips` にする (UI ティックから毎回呼ぶ。空なら帯を消す)。
+    /// 窓はトレイスレッドが持つので、中身を置いて知らせるだけ。毎回知らせるのは、
+    /// トレイの幅 (アイコンの増減) やタスクバーの作り直しに追従するため。
+    pub fn set_taskbar_batteries(tips: Vec<BatteryTip>) {
+        *taskbar_want() = tips;
+        if let Some(hwnd) = tray_hwnd() {
+            unsafe { PostMessageW(hwnd, WM_STRIP, 0, 0) };
         }
     }
 
@@ -394,13 +347,15 @@ mod imp {
             }
             return 0;
         }
+        if msg == WM_STRIP {
+            sync_strip();
+            return 0;
+        }
         let tc = TASKBAR_CREATED.load(Ordering::Relaxed);
         if tc != 0 && msg == tc {
-            // エクスプローラーが再起動した: アイコンを付け直す。
+            // エクスプローラーが再起動した: アイコンを付け直し、帯を新しいタスクバーに差し直す。
             TRAY_UP.store(add_icon(hwnd), Ordering::Release);
-            for (&uid, s) in battery_shown().iter() {
-                add_battery(hwnd, uid, s);
-            }
+            sync_strip();
             return 0;
         }
         unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
@@ -452,6 +407,7 @@ mod imp {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
+                taskbar_battery::close();
                 Shell_NotifyIconW(NIM_DELETE, &tray_data(hwnd));
                 TRAY_UP.store(false, Ordering::Release);
             });
@@ -473,14 +429,9 @@ mod imp {
             );
             if !hwnd.is_null() {
                 Shell_NotifyIconW(NIM_DELETE, &tray_data(hwnd));
-            }
-            for (uid, s) in std::mem::take(&mut *battery_shown()) {
-                if !hwnd.is_null() {
-                    let mut nid = tray_data(hwnd);
-                    nid.uID = uid;
-                    Shell_NotifyIconW(NIM_DELETE, &nid);
-                }
-                battery_icon::destroy(s.icon);
+                // タスクバーの帯は持ち主 (トレイスレッド) に消させる。
+                taskbar_want().clear();
+                SendMessageTimeoutW(hwnd, WM_STRIP, 0, 0, SMTO_ABORTIFHUNG, 1000, std::ptr::null_mut());
             }
         }
         TRAY_UP.store(false, Ordering::Release);
@@ -527,7 +478,7 @@ mod imp {
         true
     }
     pub fn set_tooltip(_text: &str) {}
-    pub fn set_battery_icons(_tips: &[crate::battery_icon::BatteryTip]) {}
+    pub fn set_taskbar_batteries(_tips: Vec<crate::taskbar_battery::BatteryTip>) {}
     pub fn hide_window(_hwnd: isize) {}
     pub fn show_window(_hwnd: isize) {}
     pub fn window_hidden(_hwnd: isize) -> bool {
@@ -536,7 +487,7 @@ mod imp {
 }
 
 pub use imp::{
-    hide_window, remove_tray, set_battery_icons, set_tooltip, show_window, single_instance,
+    hide_window, remove_tray, set_taskbar_batteries, set_tooltip, show_window, single_instance,
     start_tray, window_hidden,
 };
 

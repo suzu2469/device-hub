@@ -314,6 +314,20 @@ impl Shell {
                     ),
                 ))
                 .child(ui::row(
+                    "タスクバーに電池残量を表示",
+                    Some("通知領域の左に、電池つき機器の記号と残量を出します。Windows 11 に公式の仕組みが無いため、タスクバーに小さな透明の窓を重ねています。クリックで窓を開きます"),
+                    ui::toggle(
+                        "taskbar-battery",
+                        self.prefs.taskbar_battery,
+                        cx,
+                        |this, on, cx| {
+                            this.prefs.taskbar_battery = on;
+                            this.prefs.save();
+                            cx.notify();
+                        },
+                    ),
+                ))
+                .child(ui::row(
                     "トレイアイコン",
                     Some("クリックで開く / 右クリックで終了。接続中デバイスの電池残量をツールチップに表示します"),
                     ui::faint(if crate::resident::tray_active() { "常駐中" } else { "利用できません" }),

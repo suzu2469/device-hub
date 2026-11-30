@@ -55,6 +55,9 @@ pub struct Prefs {
     /// × で閉じたとき終了せずトレイに残す (既定 OFF)。
     #[serde(default)]
     pub close_to_tray: bool,
+    /// タスクバー (通知領域の左) に電池つき機器の残量を出す (既定 ON)。
+    #[serde(default = "default_true")]
+    pub taskbar_battery: bool,
     /// アプリ本体の更新を自動で確認する (1 日 1 回まで)。
     #[serde(default = "default_true")]
     pub app_update_check: bool,
@@ -186,6 +189,7 @@ impl Default for Prefs {
             usb_report: default_usb_report(),
             usb_pick: String::new(),
             close_to_tray: false,
+            taskbar_battery: true,
             app_update_check: true,
             app_update_last: 0,
             app_update_notified: String::new(),
