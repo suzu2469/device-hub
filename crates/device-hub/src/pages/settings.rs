@@ -149,12 +149,17 @@ impl Shell {
                 .child(ui::row(
                     "Liquid Glass",
                     Some("オフにすると不透明な面になり、GPU 負荷がさらに下がります"),
-                    ui::toggle("glass", theme::glass_on(), cx, |this, on, cx| {
-                        theme::set_glass(on);
-                        this.prefs.glass = on;
-                        this.prefs.save();
-                        cx.notify();
-                    }),
+                    if theme::GLASS_SUPPORTED {
+                        ui::toggle("glass", theme::glass_on(), cx, |this, on, cx| {
+                            theme::set_glass(on);
+                            this.prefs.glass = on;
+                            this.prefs.save();
+                            cx.notify();
+                        })
+                        .into_any_element()
+                    } else {
+                        ui::faint("macOS では利用できません").into_any_element()
+                    },
                 ))
                 .child(ui::row(
                     "アニメーション",

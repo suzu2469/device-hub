@@ -7,7 +7,7 @@ use gpui_kit::*;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
-static GLASS: AtomicBool = AtomicBool::new(true);
+static GLASS: AtomicBool = AtomicBool::new(GLASS_SUPPORTED);
 static MOTION: AtomicBool = AtomicBool::new(true);
 static ACCENT: AtomicU8 = AtomicU8::new(0);
 /// テーマ系統 (0 = Liquid Glass, 1 = Frost Graphite)。
@@ -19,8 +19,12 @@ pub fn set_light(v: bool) {
 pub fn is_light() -> bool {
     LIGHT.load(Ordering::Relaxed)
 }
+/// GPU の Liquid Glass (backdrop) を描けるか。macOS の Metal 描画は backdrop を描かない
+/// (`vendor/gpui-pre-apple`) ので、不透明な面 (`DEVHUB_FAST=1` と同じ見た目) に固定する。
+pub const GLASS_SUPPORTED: bool = !cfg!(target_os = "macos");
+
 pub fn set_glass(v: bool) {
-    GLASS.store(v, Ordering::Relaxed);
+    GLASS.store(v && GLASS_SUPPORTED, Ordering::Relaxed);
 }
 pub fn glass_on() -> bool {
     GLASS.load(Ordering::Relaxed)
