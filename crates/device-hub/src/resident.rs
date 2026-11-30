@@ -11,7 +11,10 @@
 //!
 //! GPUI 側とはアトミック変数でやり取りする (トレイスレッドは GPUI に触らない)。
 //! UI のティックが `take_request()` を拾って窓を出す/終了する。
-//! Windows 以外では何もしない (ビルドだけ通す)。
+//!
+//! macOS はトレイの代わりにメニューバー (`NSStatusItem`) に出す。電池残量はアイコンの横に
+//! 文字で並べ、クリックで開くメニューに 1 台ずつと 開く / 終了 を置く。
+//! それ以外の OS では何もしない (ビルドだけ通す)。
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
@@ -455,7 +458,228 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+// ==================================================================== macOS 実装
+
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::*;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, NSObject, Sel};
+    use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{
+        NSCellImagePosition, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem,
+        NSVariableStatusItemLength,
+    };
+    use objc2_foundation::NSString;
+    use std::cell::RefCell;
+
+    define_class!(
+        // SAFETY: NSObject に継承の制約は無く、Drop も実装しない。
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "DeviceHubStatusMenuTarget"]
+        struct MenuTarget;
+
+        impl MenuTarget {
+            #[unsafe(method(openHub:))]
+            fn open_hub(&self, _sender: Option<&AnyObject>) {
+                post(Request::Show);
+            }
+
+            #[unsafe(method(quitHub:))]
+            fn quit_hub(&self, _sender: Option<&AnyObject>) {
+                post(Request::Quit);
+            }
+        }
+    );
+
+    impl MenuTarget {
+        fn new(mtm: MainThreadMarker) -> Retained<Self> {
+            let this = Self::alloc(mtm).set_ivars(());
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    /// メニューバーの項目。AppKit はメインスレッド専用なので thread_local に置く
+    /// (`init` も GPUI の UI ティックもメインスレッドで動く)。
+    struct Tray {
+        item: Retained<NSStatusItem>,
+        /// NSMenuItem は target を弱参照で持つので、ここで生かしておく。
+        target: Retained<MenuTarget>,
+        /// 最後に反映した電池表示 (変わったときだけメニューを作り直す)。
+        shown: Option<Vec<BatteryReading>>,
+    }
+
+    thread_local! {
+        static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
+    }
+
+    pub fn start_tray() {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let created = TRAY.with_borrow_mut(|tray| {
+            if tray.is_some() {
+                return false;
+            }
+            let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+            if let Some(button) = item.button(mtm) {
+                let symbol = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                    &NSString::from_str("computermouse"),
+                    Some(&NSString::from_str("Device HUB")),
+                );
+                if let Some(img) = symbol {
+                    // テンプレート画像: メニューバーの明暗に合わせて OS が色を付ける。
+                    img.setTemplate(true);
+                    button.setImage(Some(&img));
+                }
+                button.setImagePosition(NSCellImagePosition::ImageLeft);
+            }
+            *tray = Some(Tray {
+                item,
+                target: MenuTarget::new(mtm),
+                shown: None,
+            });
+            true
+        });
+        if created {
+            // 電池がまだ読めていなくても 開く / 終了 のメニューは付けておく。
+            set_status(&[]);
+            TRAY_UP.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn set_status(readings: &[BatteryReading]) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        TRAY.with_borrow_mut(|tray| {
+            let Some(tray) = tray else {
+                return;
+            };
+            if tray.shown.as_deref() == Some(readings) {
+                return;
+            }
+            tray.shown = Some(readings.to_vec());
+            if let Some(button) = tray.item.button(mtm) {
+                button.setTitle(&NSString::from_str(&menu_title(readings)));
+                button.setToolTip(Some(&NSString::from_str(&tooltip(readings))));
+            }
+            tray.item.setMenu(Some(&build_menu(mtm, &tray.target, readings)));
+            if std::env::var_os("DEVHUB_TRAY_LOG").is_some() {
+                log_status(mtm, &tray.item);
+            }
+        });
+    }
+
+    /// 電池 1 台ずつ (押せない行) → 区切り → 開く / 終了。
+    fn build_menu(
+        mtm: MainThreadMarker,
+        target: &MenuTarget,
+        readings: &[BatteryReading],
+    ) -> Retained<NSMenu> {
+        let menu = NSMenu::new(mtm);
+        menu.setAutoenablesItems(false);
+        for r in readings {
+            let row = menu_item(mtm, &reading_label(r), None, target);
+            row.setEnabled(false);
+            menu.addItem(&row);
+        }
+        if !readings.is_empty() {
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        menu.addItem(&menu_item(mtm, "Device HUB を開く", Some(sel!(openHub:)), target));
+        menu.addItem(&menu_item(mtm, "終了", Some(sel!(quitHub:)), target));
+        menu
+    }
+
+    fn menu_item(
+        mtm: MainThreadMarker,
+        title: &str,
+        action: Option<Sel>,
+        target: &MenuTarget,
+    ) -> Retained<NSMenuItem> {
+        // SAFETY: action は MenuTarget が実装するセレクタだけを渡す。
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                mtm.alloc(),
+                &NSString::from_str(title),
+                action,
+                &NSString::new(),
+            )
+        };
+        if action.is_some() {
+            // SAFETY: target は Tray が生かしている。
+            unsafe { item.setTarget(Some(target)) };
+        }
+        item
+    }
+
+    /// `DEVHUB_TRAY_LOG` 指定時: 実際の NSStatusItem から読み戻した表示を stderr へ出す。
+    fn log_status(mtm: MainThreadMarker, item: &NSStatusItem) {
+        let button = item.button(mtm);
+        let title = button.as_ref().map(|b| b.title().to_string()).unwrap_or_default();
+        let tip = button
+            .as_ref()
+            .and_then(|b| b.toolTip())
+            .map(|t| t.to_string())
+            .unwrap_or_default();
+        let rows: Vec<String> = item
+            .menu(mtm)
+            .map(|m| {
+                (0..m.numberOfItems())
+                    .filter_map(|i| m.itemAtIndex(i))
+                    .map(|it| it.title().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        // 項目の窓 (メニューバーの層 25)。macOS 26 ではコントロールセンターが描くため
+        // CGWindowList にはこのプロセスの窓として出ない — ここで直接確かめる。
+        let window = button.as_ref().and_then(|b| b.window()).map(|w| {
+            let f = w.frame();
+            format!(
+                "level={} visible={} size={}x{}",
+                w.level(),
+                w.isVisible(),
+                f.size.width,
+                f.size.height
+            )
+        });
+        eprintln!("[tray] title={title:?} tooltip={tip:?} menu={rows:?} window={window:?}");
+    }
+
+    /// 検証用 (tests/tray_macos.rs): 実物の NSStatusItem。
+    #[doc(hidden)]
+    pub fn status_item() -> Option<Retained<NSStatusItem>> {
+        MainThreadMarker::new()?;
+        TRAY.with_borrow(|tray| tray.as_ref().map(|t| t.item.clone()))
+    }
+
+    pub fn remove_tray() {
+        if MainThreadMarker::new().is_some() {
+            TRAY.with_borrow_mut(|tray| {
+                if let Some(t) = tray.take() {
+                    NSStatusBar::systemStatusBar().removeStatusItem(&t.item);
+                }
+            });
+        }
+        TRAY_UP.store(false, Ordering::Release);
+    }
+
+    pub fn autostart_enabled() -> bool {
+        false
+    }
+    pub fn set_autostart(_on: bool) -> Result<(), String> {
+        Err("スタートアップ登録は Windows のみ対応です".into())
+    }
+    pub fn single_instance() -> bool {
+        true
+    }
+}
+
+// ==================================================================== その他 (ビルドだけ通す)
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     pub fn autostart_enabled() -> bool {
         false
@@ -469,14 +693,13 @@ mod imp {
         true
     }
     pub fn set_status(_readings: &[super::BatteryReading]) {}
-    pub fn hide_window(_hwnd: isize) {}
-    pub fn show_window(_hwnd: isize) {}
-    pub fn window_hidden(_hwnd: isize) -> bool {
-        false
-    }
 }
 
-pub use imp::{hide_window, remove_tray, set_status, show_window, single_instance, start_tray, window_hidden};
+pub use imp::{remove_tray, set_status, single_instance, start_tray};
+#[cfg(target_os = "macos")]
+pub use imp::status_item;
+#[cfg(windows)]
+pub use imp::{hide_window, show_window, window_hidden};
 
 /// スタートアップ登録の状態 (0 = 未確認, 1 = 無効, 2 = 有効)。描画のたびに
 /// レジストリを読まないようキャッシュする。
