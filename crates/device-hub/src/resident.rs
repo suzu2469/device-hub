@@ -58,6 +58,45 @@ fn post(r: Request) {
     REQUEST.store(v, Ordering::Release);
 }
 
+/// トレイ / メニューバーに出す電池 1 台分 (caps.battery があり、残量が読めたデバイス)。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatteryReading {
+    pub name: String,
+    pub percent: u8,
+    pub charging: bool,
+}
+
+/// 1 台分の表示 (`"HTS Plus Pro 87%"` / `"HTS Plus Pro 87% 充電中"`)。
+fn reading_label(r: &BatteryReading) -> String {
+    format!(
+        "{} {}{}",
+        r.name,
+        r.percent,
+        if r.charging { "% 充電中" } else { "%" }
+    )
+}
+
+/// トレイのツールチップ (`"Device HUB · HTS Plus Pro 87% · SU66 Max 40% 充電中"`)。
+pub fn tooltip(readings: &[BatteryReading]) -> String {
+    if readings.is_empty() {
+        return "Device HUB".into();
+    }
+    let parts: Vec<String> = readings.iter().map(reading_label).collect();
+    format!("Device HUB · {}", parts.join(" · "))
+}
+
+/// メニューバーの短い表示 (`"87% · ⚡︎40%"`)。電池を報告するデバイスが無ければ空。
+pub fn menu_title(readings: &[BatteryReading]) -> String {
+    let parts: Vec<String> = readings
+        .iter()
+        .map(|r| format!("{}{}%", if r.charging { BOLT } else { "" }, r.percent))
+        .collect();
+    parts.join(" · ")
+}
+
+/// 充電中の印。U+FE0E で絵文字ではなく文字 (メニューバーの文字色) として描かせる。
+const BOLT: &str = "\u{26A1}\u{FE0E}";
+
 /// トレイアイコンが出ているか (出ていないのに隠すと戻せないので、隠す前に確認する)。
 pub fn tray_active() -> bool {
     TRAY_UP.load(Ordering::Acquire)
@@ -143,7 +182,11 @@ mod imp {
         false
     }
 
-    pub fn set_tooltip(text: &str) {
+    pub fn set_status(readings: &[BatteryReading]) {
+        set_tooltip(&tooltip(readings));
+    }
+
+    fn set_tooltip(text: &str) {
         let class = wide("DeviceHubTray");
         let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
         if hwnd.is_null() {
@@ -425,7 +468,7 @@ mod imp {
     pub fn single_instance() -> bool {
         true
     }
-    pub fn set_tooltip(_text: &str) {}
+    pub fn set_status(_readings: &[super::BatteryReading]) {}
     pub fn hide_window(_hwnd: isize) {}
     pub fn show_window(_hwnd: isize) {}
     pub fn window_hidden(_hwnd: isize) -> bool {
@@ -433,7 +476,7 @@ mod imp {
     }
 }
 
-pub use imp::{hide_window, remove_tray, set_tooltip, show_window, single_instance, start_tray, window_hidden};
+pub use imp::{hide_window, remove_tray, set_status, show_window, single_instance, start_tray, window_hidden};
 
 /// スタートアップ登録の状態 (0 = 未確認, 1 = 無効, 2 = 有効)。描画のたびに
 /// レジストリを読まないようキャッシュする。
@@ -467,6 +510,33 @@ pub fn init(prefs: &mut crate::prefs::Prefs) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reading(name: &str, percent: u8, charging: bool) -> BatteryReading {
+        BatteryReading {
+            name: name.into(),
+            percent,
+            charging,
+        }
+    }
+
+    #[test]
+    fn tooltip_lists_each_device_after_the_app_name() {
+        assert_eq!(tooltip(&[]), "Device HUB");
+        assert_eq!(
+            tooltip(&[reading("HTS Plus Pro", 87, false), reading("SU66 Max", 40, true)]),
+            "Device HUB · HTS Plus Pro 87% · SU66 Max 40% 充電中"
+        );
+    }
+
+    #[test]
+    fn menu_title_is_compact_and_marks_charging() {
+        assert_eq!(menu_title(&[]), "");
+        assert_eq!(menu_title(&[reading("HTS Plus Pro", 87, false)]), "87%");
+        assert_eq!(
+            menu_title(&[reading("HTS Plus Pro", 87, false), reading("SU66 Max", 40, true)]),
+            "87% · \u{26A1}\u{FE0E}40%"
+        );
+    }
 
     #[test]
     fn quit_is_not_overwritten_by_show() {

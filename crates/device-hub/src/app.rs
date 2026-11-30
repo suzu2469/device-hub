@@ -529,7 +529,7 @@ impl Shell {
                         if ticks >= 3 {
                             this.check_app_update(false, cx);
                         }
-                        crate::resident::set_tooltip(&this.tray_tip());
+                        crate::resident::set_status(&this.battery_readings());
                     })
                     .is_ok();
                 if !alive {
@@ -1636,31 +1636,25 @@ impl Shell {
             .map(|k| k.layout.len())
     }
 
-    fn tray_tip(&self) -> String {
-        let mut parts = vec![];
-        for s in self.hub.sessions.values() {
-            let has_cap = s.caps.as_ref().is_some_and(|c| c.battery);
-            if !has_cap {
-                continue;
-            }
-            if let Some((pct, charging)) = s
-                .info
-                .battery
-                .and_then(|b| b.percent.map(|pct| (pct, b.charging)))
-            {
-                parts.push(format!(
-                    "{} {}{}",
-                    s.info.name,
-                    pct,
-                    if charging { "% 充電中" } else { "%" }
-                ));
-            }
-        }
-        if parts.is_empty() {
-            "Device HUB".into()
-        } else {
-            format!("Device HUB · {}", parts.join(" · "))
-        }
+    /// 電池残量を報告しているデバイス (トレイ / メニューバー用)。
+    /// 名前順に並べる (HashMap の順のままだとメニューバーの表示が入れ替わる)。
+    fn battery_readings(&self) -> Vec<crate::resident::BatteryReading> {
+        let mut v: Vec<_> = self
+            .hub
+            .sessions
+            .values()
+            .filter(|s| s.caps.as_ref().is_some_and(|c| c.battery))
+            .filter_map(|s| {
+                let b = s.info.battery?;
+                Some(crate::resident::BatteryReading {
+                    name: s.info.name.clone(),
+                    percent: b.percent?,
+                    charging: b.charging,
+                })
+            })
+            .collect();
+        v.sort_by(|a, b| a.name.cmp(&b.name));
+        v
     }
 
     /// 開いているデバイスのセッション。
