@@ -10,7 +10,7 @@ crates/devhub-core   契約 v2 (model / backend トレイト) + keys + registry 
 crates/devhub-hid    実機ドライバ (HID)                                                       ← バックエンド担当
 crates/devhub-polling USBPcap 実測ポーリング計測器 (Target/Snapshot/Capture)                     ← アプリ・OBS 共通
 crates/device-hub    GPUI フロントエンド (Liquid Glass)                                         ← フロント担当
-vendor/              GPU backdrop を足した gpui-pre / gpui-pre-windows (GPU backdrop パッチ)
+vendor/              GPU backdrop を足した gpui-pre / gpui-pre-windows (GPU backdrop パッチ) + macOS ビルド用の gpui-pre-apple / gpui-pre-macos
 docs/NEXT_TASKS.md      次にやること (v4)
 docs/LAMZU_MAYA_X_V2_AUDIT2.md  LAMZU MAYA X V2 再監査 (要修正 P1/P2・名前の対応表・作業順)
 docs/POLLING_RATE.md    ポーリング実測の検証と改善案 (2700Hz 問題)
@@ -96,6 +96,8 @@ cp target/release/devhub_obs.dll "/c/ProgramData/obs-studio/plugins/devhub_obs/b
 ```
 
 Rust toolchain は `rust-toolchain.toml` で 1.95.0 固定 (gpui-kit 0.9.1 の要求)。
+macOS でも同じコマンドで動く (メニューバーに電池残量。配布物は `scripts/package-macos.sh`。
+Windows 専用の機能と非対応の一覧は README の macOS 節)。
 Linux でも `cargo check` は通る (gpui-pre-wgpu は vendor の backdrop を知らないので、Linux で
 ビルドするときだけ `.cargo/config.toml` で wgpu 側に 2 行のパッチが要る — Windows では不要)。
 
