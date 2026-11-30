@@ -32,3 +32,17 @@ jobs:
         with:
           name: device-hub-windows-x64
           path: dist/
+
+  # macOS (Apple Silicon): ビルド・clippy・テスト。メニューバーのテスト (tests/tray_macos.rs) も走る。
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup show
+      - name: Check
+        run: cargo check --workspace --locked
+      - name: Clippy
+        run: cargo clippy --workspace --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
