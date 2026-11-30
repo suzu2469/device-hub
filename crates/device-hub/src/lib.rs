@@ -13,6 +13,7 @@ pub mod app;
 pub mod appupdate;
 pub mod atomic;
 pub mod audio;
+pub mod battery_icon;
 pub mod cursor;
 pub mod fwstate;
 pub mod glass;

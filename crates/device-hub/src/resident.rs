@@ -6,6 +6,8 @@
 //! - **タスクトレイ**: 専用スレッドに隠しウィンドウ + `Shell_NotifyIconW`。
 //!   左クリック/ダブルクリックで窓を開き、右クリックでメニュー (開く / 終了)。
 //!   エクスプローラー再起動 (`TaskbarCreated`) でアイコンを付け直す。
+//!   電池を持つデバイスごとに、残量の数字を描いたアイコンも出す (`set_battery_icons`、
+//!   絵と差分は `battery_icon`)。クリックの扱いはアプリのアイコンと同じ。
 //! - **閉じても常駐**: 窓の × は `on_window_should_close` で横取りして隠すだけ。
 //!   デバイスのワーカー・プロセス監視 (自動プロファイル)・電池ポーリングは動き続ける。
 //!
@@ -78,7 +80,10 @@ pub fn should_hide_on_close() -> bool {
 #[cfg(windows)]
 mod imp {
     use super::*;
+    use crate::battery_icon::{self, BatteryTip, Look, Op, Shown};
+    use std::collections::BTreeMap;
     use std::ffi::c_void;
+    use std::sync::Mutex;
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::CreateMutexW;
@@ -106,6 +111,12 @@ mod imp {
     const ID_QUIT: usize = 2;
 
     static TASKBAR_CREATED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    /// 出ている電池アイコン (uID → 絵・ツールチップ・HICON)。UI スレッドとトレイスレッドが触る。
+    static BATTERY: Mutex<BTreeMap<u32, Shown>> = Mutex::new(BTreeMap::new());
+
+    fn battery_shown() -> std::sync::MutexGuard<'static, BTreeMap<u32, Shown>> {
+        BATTERY.lock().unwrap_or_else(|p| p.into_inner())
+    }
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -143,18 +154,99 @@ mod imp {
         false
     }
 
-    pub fn set_tooltip(text: &str) {
+    fn tray_hwnd() -> Option<HWND> {
         let class = wide("DeviceHubTray");
         let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
-        if hwnd.is_null() {
-            return;
-        }
-        let mut nid = tray_data(hwnd);
-        nid.uFlags = NIF_TIP;
+        (!hwnd.is_null()).then_some(hwnd)
+    }
+
+    fn put_tip(nid: &mut NOTIFYICONDATAW, text: &str) {
         let tip = wide(text);
         let n = tip.len().min(nid.szTip.len() - 1);
         nid.szTip[..n].copy_from_slice(&tip[..n]);
+    }
+
+    pub fn set_tooltip(text: &str) {
+        let Some(hwnd) = tray_hwnd() else {
+            return;
+        };
+        let mut nid = tray_data(hwnd);
+        nid.uFlags = NIF_TIP;
+        put_tip(&mut nid, text);
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
+    }
+
+    /// 残量の数字のアイコン (描けなければ 0 = 空のアイコン)。
+    fn draw(look: &Look) -> isize {
+        let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as usize;
+        battery_icon::render_mask(size, &look.text)
+            .and_then(|m| battery_icon::icon_from_bgra(size, &battery_icon::colorize(&m, look)))
+            .unwrap_or(0)
+    }
+
+    fn add_battery(hwnd: HWND, uid: u32, s: &Shown) -> bool {
+        let mut nid = tray_data(hwnd);
+        nid.uID = uid;
+        nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        nid.uCallbackMessage = WM_TRAY;
+        nid.hIcon = s.icon as _;
+        put_tip(&mut nid, &s.tip);
+        unsafe { Shell_NotifyIconW(NIM_ADD, &nid) != 0 }
+    }
+
+    /// 電池アイコンを `tips` に合わせる (UI ティックから毎回呼ぶ。変化が無ければ何もしない)。
+    pub fn set_battery_icons(tips: &[BatteryTip]) {
+        let Some(hwnd) = tray_hwnd() else {
+            return;
+        };
+        let mut shown = battery_shown();
+        for op in battery_icon::plan(&shown, tips, battery_icon::light_taskbar()) {
+            match op {
+                Op::Add { uid, look, tip } => {
+                    let icon = draw(&look);
+                    let s = Shown { look, tip, icon };
+                    if add_battery(hwnd, uid, &s) {
+                        shown.insert(uid, s);
+                    } else {
+                        battery_icon::destroy(icon);
+                    }
+                }
+                Op::Update { uid, look, tip } => {
+                    let Some(s) = shown.get_mut(&uid) else {
+                        continue;
+                    };
+                    let mut nid = tray_data(hwnd);
+                    nid.uID = uid;
+                    nid.uFlags = NIF_TIP;
+                    put_tip(&mut nid, &tip);
+                    let redrawn = look.map(|l| (draw(&l), l));
+                    if let Some((icon, _)) = &redrawn {
+                        nid.uFlags |= NIF_ICON;
+                        nid.hIcon = *icon as _;
+                    }
+                    let ok = unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) != 0 };
+                    match redrawn {
+                        Some((icon, l)) if ok => {
+                            battery_icon::destroy(std::mem::replace(&mut s.icon, icon));
+                            s.look = l;
+                        }
+                        Some((icon, _)) => battery_icon::destroy(icon),
+                        None => {}
+                    }
+                    if ok {
+                        s.tip = tip;
+                    }
+                }
+                Op::Remove(uid) => {
+                    if let Some(s) = shown.remove(&uid) {
+                        let mut nid = tray_data(hwnd);
+                        nid.uID = uid;
+                        unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
+                        battery_icon::destroy(s.icon);
+                    }
+                }
+            }
+        }
     }
 
     fn open_run(access: u32) -> Option<HKEY> {
@@ -255,9 +347,7 @@ mod imp {
                 icon as _
             };
         }
-        let tip = wide("Device HUB — 常駐中 (クリックで開く)");
-        let n = tip.len().min(nid.szTip.len() - 1);
-        nid.szTip[..n].copy_from_slice(&tip[..n]);
+        put_tip(&mut nid, "Device HUB — 常駐中 (クリックで開く)");
         unsafe { Shell_NotifyIconW(NIM_ADD, &nid) != 0 }
     }
 
@@ -308,6 +398,9 @@ mod imp {
         if tc != 0 && msg == tc {
             // エクスプローラーが再起動した: アイコンを付け直す。
             TRAY_UP.store(add_icon(hwnd), Ordering::Release);
+            for (&uid, s) in battery_shown().iter() {
+                add_battery(hwnd, uid, s);
+            }
             return 0;
         }
         unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
@@ -381,6 +474,14 @@ mod imp {
             if !hwnd.is_null() {
                 Shell_NotifyIconW(NIM_DELETE, &tray_data(hwnd));
             }
+            for (uid, s) in std::mem::take(&mut *battery_shown()) {
+                if !hwnd.is_null() {
+                    let mut nid = tray_data(hwnd);
+                    nid.uID = uid;
+                    Shell_NotifyIconW(NIM_DELETE, &nid);
+                }
+                battery_icon::destroy(s.icon);
+            }
         }
         TRAY_UP.store(false, Ordering::Release);
     }
@@ -426,6 +527,7 @@ mod imp {
         true
     }
     pub fn set_tooltip(_text: &str) {}
+    pub fn set_battery_icons(_tips: &[crate::battery_icon::BatteryTip]) {}
     pub fn hide_window(_hwnd: isize) {}
     pub fn show_window(_hwnd: isize) {}
     pub fn window_hidden(_hwnd: isize) -> bool {
@@ -433,7 +535,10 @@ mod imp {
     }
 }
 
-pub use imp::{hide_window, remove_tray, set_tooltip, show_window, single_instance, start_tray, window_hidden};
+pub use imp::{
+    hide_window, remove_tray, set_battery_icons, set_tooltip, show_window, single_instance,
+    start_tray, window_hidden,
+};
 
 /// スタートアップ登録の状態 (0 = 未確認, 1 = 無効, 2 = 有効)。描画のたびに
 /// レジストリを読まないようキャッシュする。

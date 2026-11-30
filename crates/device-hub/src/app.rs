@@ -529,7 +529,9 @@ impl Shell {
                         if ticks >= 3 {
                             this.check_app_update(false, cx);
                         }
-                        crate::resident::set_tooltip(&this.tray_tip());
+                        let batteries = this.tray_batteries();
+                        crate::resident::set_tooltip(&this.tray_tip(&batteries));
+                        crate::resident::set_battery_icons(&batteries);
                     })
                     .is_ok();
                 if !alive {
@@ -1636,29 +1638,30 @@ impl Shell {
             .map(|k| k.layout.len())
     }
 
-    fn tray_tip(&self) -> String {
-        let mut parts = vec![];
-        for s in self.hub.sessions.values() {
-            let has_cap = s.caps.as_ref().is_some_and(|c| c.battery);
-            if !has_cap {
-                continue;
-            }
-            if let Some((pct, charging)) = s
-                .info
-                .battery
-                .and_then(|b| b.percent.map(|pct| (pct, b.charging)))
-            {
-                parts.push(format!(
-                    "{} {}{}",
-                    s.info.name,
-                    pct,
-                    if charging { "% 充電中" } else { "%" }
-                ));
-            }
-        }
-        if parts.is_empty() {
+    /// 残量が分かっている電池つきデバイス (トレイのアイコンとツールチップ用)。
+    fn tray_batteries(&self) -> Vec<crate::battery_icon::BatteryTip> {
+        self.hub
+            .sessions
+            .values()
+            .filter(|s| s.caps.as_ref().is_some_and(|c| c.battery))
+            .filter_map(|s| {
+                let b = s.info.battery?;
+                Some(crate::battery_icon::BatteryTip {
+                    key: s.info.id.0.clone(),
+                    name: s.info.name.clone(),
+                    percent: b.percent?,
+                    charging: b.charging,
+                    asleep: s.info.asleep,
+                })
+            })
+            .collect()
+    }
+
+    fn tray_tip(&self, batteries: &[crate::battery_icon::BatteryTip]) -> String {
+        if batteries.is_empty() {
             "Device HUB".into()
         } else {
+            let parts: Vec<String> = batteries.iter().map(|b| b.label()).collect();
             format!("Device HUB · {}", parts.join(" · "))
         }
     }

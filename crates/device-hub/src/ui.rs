@@ -204,19 +204,15 @@ pub fn sync_dot(pending: bool) -> Div {
 
 pub fn battery_pill(pct: u8, charging: bool) -> Div {
     let p = theme::pal();
-    // 4 段階の残量アイコン。充電中は稲妻、20% 以下は橙、10% 以下は赤。
-    let (ic, c) = if charging {
-        ("battery-charging", p.ok)
-    } else if pct <= 10 {
-        ("battery-warning", p.danger)
-    } else if pct <= 20 {
-        ("battery", p.warn)
-    } else if pct > 75 {
-        ("battery-full", p.fg)
-    } else if pct > 50 {
-        ("battery-medium", p.fg)
-    } else {
-        ("battery-low", p.fg)
+    // 4 段階の残量アイコン。充電中は稲妻、20% 以下は橙、10% 以下は赤 (段階はトレイと共通)。
+    use crate::battery_icon::BatteryLevel::*;
+    let (ic, c) = match crate::battery_icon::battery_level(pct, charging) {
+        Charging => ("battery-charging", p.ok),
+        Critical => ("battery-warning", p.danger),
+        Low => ("battery", p.warn),
+        Normal if pct > 75 => ("battery-full", p.fg),
+        Normal if pct > 50 => ("battery-medium", p.fg),
+        Normal => ("battery-low", p.fg),
     };
     div()
         .flex()
