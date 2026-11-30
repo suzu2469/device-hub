@@ -7,6 +7,45 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::sync::Arc;
 
+/// 「常駐・起動」カードの文言 (見出し, 説明)。常駐先と自動起動の仕組みが OS で違う。
+struct ResidentCopy {
+    close_to_tray: (&'static str, &'static str),
+    autostart: (&'static str, &'static str),
+    tray: (&'static str, &'static str),
+}
+
+#[cfg(not(target_os = "macos"))]
+const RESIDENT_COPY: ResidentCopy = ResidentCopy {
+    close_to_tray: (
+        "閉じたらトレイに常駐",
+        "× で窓を隠し、自動プロファイルと電池監視を続けます。HID を掴んだままになるため Web 版やベンダーアプリと同時には使わないでください",
+    ),
+    autostart: (
+        "Windows 起動時に開始 (最小化)",
+        "HKCU の Run キーに登録します。OFF にすると同じ値を削除して元に戻ります",
+    ),
+    tray: (
+        "トレイアイコン",
+        "クリックで開く / 右クリックで終了。接続中デバイスの電池残量をツールチップに表示します",
+    ),
+};
+
+#[cfg(target_os = "macos")]
+const RESIDENT_COPY: ResidentCopy = ResidentCopy {
+    close_to_tray: (
+        "閉じたらメニューバーに常駐",
+        "窓を閉じてもアプリを隠すだけで、自動プロファイルと電池監視を続けます。HID を掴んだままになるため Web 版やベンダーアプリと同時には使わないでください",
+    ),
+    autostart: (
+        "ログイン時に開始 (窓を出さない)",
+        "~/Library/LaunchAgents に登録します。OFF にするとそのファイルを削除して元に戻ります",
+    ),
+    tray: (
+        "メニューバー",
+        "接続中デバイスの電池残量をアイコンの横に表示します。クリックで 開く / 終了 のメニュー",
+    ),
+};
+
 impl Shell {
     pub fn page_settings(
         &mut self,
@@ -284,8 +323,8 @@ impl Shell {
             ui::body()
                 .pb(px(12.))
                 .child(ui::row_first(
-                    "閉じたらトレイに常駐",
-                    Some("× で窓を隠し、自動プロファイルと電池監視を続けます。HID を掴んだままになるため Web 版やベンダーアプリと同時には使わないでください"),
+                    RESIDENT_COPY.close_to_tray.0,
+                    Some(RESIDENT_COPY.close_to_tray.1),
                     ui::toggle(
                         "close-to-tray",
                         self.prefs.close_to_tray,
@@ -299,8 +338,8 @@ impl Shell {
                     ),
                 ))
                 .child(ui::row(
-                    "Windows 起動時に開始 (最小化)",
-                    Some("HKCU の Run キーに登録します。OFF にすると同じ値を削除して元に戻ります"),
+                    RESIDENT_COPY.autostart.0,
+                    Some(RESIDENT_COPY.autostart.1),
                     ui::toggle(
                         "autostart",
                         crate::resident::autostart_enabled(),
@@ -314,9 +353,13 @@ impl Shell {
                     ),
                 ))
                 .child(ui::row(
-                    "トレイアイコン",
-                    Some("クリックで開く / 右クリックで終了。接続中デバイスの電池残量をツールチップに表示します"),
-                    ui::faint(if crate::resident::tray_active() { "常駐中" } else { "利用できません" }),
+                    RESIDENT_COPY.tray.0,
+                    Some(RESIDENT_COPY.tray.1),
+                    ui::faint(if crate::resident::tray_active() {
+                        "常駐中"
+                    } else {
+                        "利用できません"
+                    }),
                 )),
         );
 

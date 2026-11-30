@@ -3,6 +3,7 @@
 //!
 //! - **スタートアップ登録**: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` に
 //!   `"<exe>" --background` を書く (管理者権限不要・ユーザー単位)。
+//!   macOS は `~/Library/LaunchAgents/<AGENT_ID>.plist` (RunAtLoad) で同じことをする。
 //! - **タスクトレイ**: 専用スレッドに隠しウィンドウ + `Shell_NotifyIconW`。
 //!   左クリック/ダブルクリックで窓を開き、右クリックでメニュー (開く / 終了)。
 //!   エクスプローラー再起動 (`TaskbarCreated`) でアイコンを付け直す。
@@ -666,14 +667,135 @@ mod imp {
         TRAY_UP.store(false, Ordering::Release);
     }
 
+    /// LaunchAgent のラベル (= plist のファイル名)。配布用 .app の CFBundleIdentifier と同じ。
+    const AGENT_ID: &str = "com.devicehub.DeviceHub";
+
+    fn agent_path() -> Option<std::path::PathBuf> {
+        let home = std::env::var_os("HOME")?;
+        Some(
+            std::path::PathBuf::from(home)
+                .join("Library/LaunchAgents")
+                .join(format!("{AGENT_ID}.plist")),
+        )
+    }
+
+    fn xml_escape(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
+    }
+
+    /// ログイン時に `<exe> --background` を 1 回起動する LaunchAgent。
+    fn launch_agent_plist(exe: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{AGENT_ID}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{}</string>
+		<string>{BACKGROUND_ARG}</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+</dict>
+</plist>
+"#,
+            xml_escape(exe)
+        )
+    }
+
+    /// plist が今の実行ファイルを指しているか。
+    fn agent_points_at(plist: &str, exe: &str) -> bool {
+        plist.contains(&format!("<string>{}</string>", xml_escape(exe)))
+    }
+
     pub fn autostart_enabled() -> bool {
-        false
+        let (Some(path), Ok(exe)) = (agent_path(), std::env::current_exe()) else {
+            return false;
+        };
+        agent_enabled_at(&path, &exe.to_string_lossy())
     }
-    pub fn set_autostart(_on: bool) -> Result<(), String> {
-        Err("スタートアップ登録は Windows のみ対応です".into())
+
+    pub fn set_autostart(on: bool) -> Result<(), String> {
+        let path = agent_path().ok_or("ホームフォルダが分かりません")?;
+        let exe = std::env::current_exe().map_err(|_| "実行ファイルの場所が分かりません")?;
+        set_agent_at(&path, &exe.to_string_lossy(), on)
     }
+
+    /// 別の場所の実行ファイルを指していたら「無効」扱い (移動後に設定し直させる)。
+    fn agent_enabled_at(path: &std::path::Path, exe: &str) -> bool {
+        std::fs::read_to_string(path).is_ok_and(|p| agent_points_at(&p, exe))
+    }
+
+    fn set_agent_at(path: &std::path::Path, exe: &str, on: bool) -> Result<(), String> {
+        if !on {
+            return match std::fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                // 元から無いのも成功扱い。
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("LaunchAgent を削除できません ({e})")),
+            };
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("LaunchAgents フォルダを作れません ({e})"))?;
+        }
+        crate::atomic::write(path, &launch_agent_plist(exe))
+            .map_err(|e| format!("LaunchAgent を書けません ({e})"))
+    }
+
     pub fn single_instance() -> bool {
         true
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn launch_agent_runs_this_exe_in_background_at_login() {
+            let exe = "/Applications/Device HUB.app/Contents/MacOS/device-hub";
+            let plist = launch_agent_plist(exe);
+            assert!(plist.contains("<string>com.devicehub.DeviceHub</string>"));
+            assert!(plist.contains(
+                "<string>/Applications/Device HUB.app/Contents/MacOS/device-hub</string>\n\t\t<string>--background</string>"
+            ));
+            assert!(plist.contains("<key>RunAtLoad</key>\n\t<true/>"));
+            assert!(agent_points_at(&plist, exe));
+            assert!(!agent_points_at(&plist, "/tmp/device-hub"));
+        }
+
+        #[test]
+        fn autostart_toggle_writes_and_removes_the_agent() {
+            let dir = std::env::temp_dir().join(format!("devhub-agent-{}", std::process::id()));
+            let path = dir.join("LaunchAgents").join(format!("{AGENT_ID}.plist"));
+            let exe = "/Applications/Device HUB.app/Contents/MacOS/device-hub";
+            assert!(!agent_enabled_at(&path, exe));
+            set_agent_at(&path, exe, true).unwrap();
+            assert!(agent_enabled_at(&path, exe));
+            // 実行ファイルを動かしたら無効扱い。
+            assert!(!agent_enabled_at(&path, "/tmp/device-hub"));
+            set_agent_at(&path, exe, false).unwrap();
+            assert!(!path.exists());
+            // 元から無いものを消すのも成功。
+            set_agent_at(&path, exe, false).unwrap();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn launch_agent_escapes_the_path() {
+            let plist = launch_agent_plist("/Users/a&b/<x>/device-hub");
+            assert!(plist.contains("<string>/Users/a&amp;b/&lt;x&gt;/device-hub</string>"));
+            assert!(agent_points_at(&plist, "/Users/a&b/<x>/device-hub"));
+        }
     }
 }
 
@@ -705,7 +827,7 @@ pub use imp::{hide_window, show_window, window_hidden};
 /// レジストリを読まないようキャッシュする。
 static AUTOSTART: AtomicU8 = AtomicU8::new(0);
 
-/// Windows ログイン時に自動起動するか (レジストリが正)。
+/// ログイン時に自動起動するか (Windows はレジストリ、macOS は LaunchAgent が正)。
 pub fn autostart_enabled() -> bool {
     match AUTOSTART.load(Ordering::Acquire) {
         0 => {
