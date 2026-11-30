@@ -53,13 +53,10 @@ impl Shell {
                             if !manual && this.prefs.app_update_notified != u.latest {
                                 this.prefs.app_update_notified = u.latest.clone();
                                 this.prefs.save();
-                                let _ = notify_rust::Notification::new()
-                                    .summary("Device HUB")
-                                    .body(&format!(
-                                        "新しいバージョン v{} があります。アプリ設定からリリースページを開けます",
-                                        u.latest
-                                    ))
-                                    .show();
+                                crate::notify::show(format!(
+                                    "新しいバージョン v{} があります。アプリ設定からリリースページを開けます",
+                                    u.latest
+                                ));
                             }
                         } else if manual {
                             this.toast(format!("最新版です (v{})", env!("CARGO_PKG_VERSION")), false, cx);
