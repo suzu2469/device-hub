@@ -96,6 +96,22 @@ pub const KNOWN: &[KnownDevice] = &[
         driver: DriverKind::Xsyd,
         verified: true,
     },
+    // NuPhy Air60 V2 — NuPhy 公式 VIA 定義 (nuphy-air60-v2-via.json) の 19F5:3255。
+    // VIA は QMK raw HID (FF60:61、32 B) で、有線 USB のときだけ出る
+    // (Bluetooth では vendor IF が無く VID/PID も 0000:0000 — 実機列挙で確認)。
+    KnownDevice {
+        vid: 0x19F5,
+        pid: 0x3255,
+        usage_page: Some(0xFF60),
+        usage: Some(0x61),
+        kind: DeviceKind::Keyboard,
+        vendor: "NuPhy",
+        model: "nuphy-air60-v2",
+        name: "NuPhy Air60 V2",
+        transport: Transport::Wired,
+        driver: DriverKind::Via,
+        verified: false,
+    },
     // ---------------------------------------------------------------- マウス (mouse.fit)
     // HTS Plus Pro (PAW3955 版 JM_052_3955)。有線も report-8/EEPROM 経路 — 実機検証済。
     mf(
@@ -680,5 +696,16 @@ mod tests {
         let wired = match_device(0x046D, 0xC088, 0xFF00, 0x02).expect("G Pro Wireless 有線");
         assert_eq!(wired.name, "G Pro Wireless (有線)");
         assert_eq!(wired.transport, Transport::Wired);
+    }
+
+    #[test]
+    fn air60_v2_matches_the_via_collection_only() {
+        let d = match_device(0x19F5, 0x3255, 0xFF60, 0x61).expect("Air60 V2 FF60:61");
+        assert_eq!(d.driver, DriverKind::Via);
+        assert_eq!(d.transport, Transport::Wired);
+        assert_eq!(d.kind, DeviceKind::Keyboard);
+        // キー入力 (0001:06)・メディア (000C:01) のコレクションは開かない。
+        assert!(match_device(0x19F5, 0x3255, 0x0001, 0x06).is_none());
+        assert!(match_device(0x19F5, 0x3255, 0x000C, 0x01).is_none());
     }
 }

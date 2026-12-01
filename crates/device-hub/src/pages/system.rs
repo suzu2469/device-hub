@@ -58,6 +58,7 @@ impl Shell {
                         DriverKind::Lamzu => "LAMZU Aurora 互換".into(),
                         DriverKind::Hidpp => "Logicool HID++ 2.0".into(),
                         DriverKind::G600 => "Logicool G600 (独自プロトコル)".into(),
+                        DriverKind::Via => "QMK VIA".into(),
                         DriverKind::Unsupported => "未対応".into(),
                     },
                 ))
