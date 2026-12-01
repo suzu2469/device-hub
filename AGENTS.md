@@ -38,11 +38,13 @@ docs/FRONTEND.md        フロントエンドの構造
 - devhub-hid: 実装済 — `transport.rs` (feature/output/input report) + `mousefit.rs`
   (feature-report 用に温存、現行機種は使わない) + `mousefit8.rs` (report-8/EEPROM、有線・ドングル共通)
   + `xsyd.rs` (SU66 Max) + `atk.rs` (ATK HUB 系、report-8/EEPROM、CID/MID 機種確定)
-  + `hidpp/` (Logicool HID++ 2.0 — `link.rs` 通信 / `profile.rs` オンボードプロファイルの純粋コーデック / `mod.rs` ドライバ)。
+  + `hidpp/` (Logicool HID++ 2.0 — `link.rs` 通信 / `profile.rs` オンボードプロファイルの純粋コーデック / `mod.rs` ドライバ)
+  + `via/` (QMK VIA — `link.rs` 32 B 往復 / `keycode.rs`・`macros.rs` 純粋コーデック / `models.rs` 機種表 / `mod.rs` ドライバ)。
   v1 時代のコードは `legacy/`、解析用に取得した配布原本は Git 管理外（`.private-analysis/`）。
   検証用 example: `enum` (列挙) / `kbdiff` (SU66 差分読み出し) / `lite2e` (ライティング往復) / `tp55e2e` (TP55 EQ 往復)
   / `atkprobe` (ATK 生 EEPROM) / `atkread` (ATK ドライバ経路の読み書き往復)
-  / `hidppprobe` (HID++ 生プローブ、読み取りのみ) / `hidppread` (HID++ ドライバ経路の表示。書き込みはフラグ指定時だけ)。
+  / `hidppprobe` (HID++ 生プローブ、読み取りのみ) / `hidppread` (HID++ ドライバ経路の表示。書き込みはフラグ指定時だけ)
+  / `viaread` (VIA ドライバ経路の表示、読み取りのみ) / `viae2e` (VIA の書き込み往復。フラグ指定時だけ書いて元に戻す)。
 - **mouse.fit 経路**: 有線 5219 もドングル 3854 も feature report を持たず
   report-8/EEPROM のみ → 全機種 `mousefit8.rs`。
 - 実機検証済 (2026-11-15): HTS Plus Pro 有線+無線 (全設定・DPI・ボタン・マクロ・ポーリング 125–8K・
@@ -63,6 +65,9 @@ docs/FRONTEND.md        フロントエンドの構造
   書き込み (セクタ read-modify-write・保存先切替・プロファイル/DPI 切替) は実装済み・**実機未検証**
   (PROTOCOL_NOTES §6)。G HUB 起動中はマウスがホストモードで、アプリの設定はオンボードモードで効く。
   他の LIGHTSPEED 受信機と有線 31 PID は機種表から登録しただけ (未検証)。
+- QMK VIA (2026-12-01、`DriverKind::Via`): NuPhy Air60 V2 (19f5:3255、FF60:61、有線 USB のみ) の
+  キーマップ全層・RGB Matrix (チャネル 3)・動的マクロの読み書きを実装。**実機では読み取りも書き込みも未検証**
+  (偽 VIA キーボードに対するテストのみ。PROTOCOL_NOTES §8)。Bluetooth は VIA の IF が無いので対象外。
 
 ## ビルド / 実行
 
