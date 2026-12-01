@@ -44,6 +44,8 @@ pub struct Board {
     pub macros: Vec<u8>,
     /// 受けた要求 (送信順)。
     pub log: Vec<Report>,
+    /// 返した応答 (`log` と同じ順。捨てた応答も含む)。
+    pub replies: Vec<Report>,
     /// 次の応答の前に返す無関係な応答 (別アプリ宛て)。
     pub stray: Vec<Report>,
     /// この回数だけ応答を捨てる (再送の確認用)。
@@ -197,6 +199,7 @@ impl FakeVia {
             macro_count: 16,
             macros,
             log: Vec::new(),
+            replies: Vec::new(),
             stray: Vec::new(),
             drop_replies: 0,
         })
@@ -209,6 +212,7 @@ impl RawHid for FakeVia {
         let mut b = self.board.lock().unwrap_or_else(|p| p.into_inner());
         b.log.push(*report);
         let reply = b.handle(report);
+        b.replies.push(reply);
         self.out.extend(b.stray.drain(..));
         if b.drop_replies > 0 {
             b.drop_replies -= 1;

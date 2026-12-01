@@ -11,6 +11,8 @@
 //! は送らない。プロトコルの出典と実機での確認範囲は docs/PROTOCOL_NOTES.md §8。
 #[cfg(test)]
 pub mod fake;
+#[cfg(test)]
+mod fixture_tests;
 pub mod keycode;
 pub mod link;
 pub mod macros;
