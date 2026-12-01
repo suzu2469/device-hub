@@ -32,6 +32,9 @@ mod mousefit8;
 /// 生 HID チャネル。診断 example (axraw 等) が直接フレームを投げるために公開。
 #[doc(hidden)]
 pub mod transport;
+/// QMK VIA ドライバ。診断 example (viaread / viae2e) からも使うので公開。
+#[doc(hidden)]
+pub mod via;
 mod walkplay;
 mod xsyd;
 
