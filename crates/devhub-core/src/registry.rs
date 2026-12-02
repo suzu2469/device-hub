@@ -109,8 +109,9 @@ pub const KNOWN: &[KnownDevice] = &[
         model: "nuphy-air60-v2",
         name: "NuPhy Air60 V2",
         transport: Transport::Wired,
+        // 実機 (fw 1.1.5・VIA 12、macOS 有線) で読み取りとキー・照明・マクロの書き込み往復を確認。
         driver: DriverKind::Via,
-        verified: false,
+        verified: true,
     },
     // ---------------------------------------------------------------- マウス (mouse.fit)
     // HTS Plus Pro (PAW3955 版 JM_052_3955)。有線も report-8/EEPROM 経路 — 実機検証済。

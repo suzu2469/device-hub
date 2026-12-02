@@ -66,8 +66,8 @@ docs/FRONTEND.md        フロントエンドの構造
   (PROTOCOL_NOTES §6)。G HUB 起動中はマウスがホストモードで、アプリの設定はオンボードモードで効く。
   他の LIGHTSPEED 受信機と有線 31 PID は機種表から登録しただけ (未検証)。
 - QMK VIA (2026-12-01、`DriverKind::Via`): NuPhy Air60 V2 (19f5:3255、FF60:61、有線 USB のみ) の
-  キーマップ全層・RGB Matrix (チャネル 3)・動的マクロの読み書きを実装。**実機では読み取りも書き込みも未検証**
-  (偽 VIA キーボードに対するテストのみ。PROTOCOL_NOTES §8)。Bluetooth は VIA の IF が無いので対象外。
+  キーマップ全層・RGB Matrix (チャネル 3)・動的マクロの読み書きを実装。実機 (macOS・有線、fw 1.1.5・VIA 12) で
+  読み取りと、キー・照明・マクロの書き込み往復を確認済 (PROTOCOL_NOTES §8.6)。Bluetooth は VIA の IF が無いので対象外。
 
 ## ビルド / 実行
 

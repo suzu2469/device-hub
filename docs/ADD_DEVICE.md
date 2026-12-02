@@ -26,7 +26,7 @@
 | LAMZU MAYA X V2 | 249b/実機依存 | feature report | `lamzu.rs` | LAMZU Aurora | プロトコル実装あり・一部未検証 (LAMZU_MAYA_X_V2_AUDIT2.md) |
 | Logicool G Pro Wireless (LIGHTSPEED) | 受信機 046D:C539 (C53A/C53D/C53F/C545/C547/C54D と有線 31 PID は機種表から登録) | FF00 / 02 | Hidpp (`hidpp/`、HID++ 2.0) | なし (G HUB) | **実機検証済** (名前・FW・電池・DPI・ポーリング・ボタン/LED の保存バイト・保存先切替。PROTOCOL_NOTES §6.6)。ボタン/LED 変更後の実動作は未目視 |
 | Logicool G600 | 046D:C24A (有線) | FF80 / 80 | G600 (`g600.rs`、独自 feature report) | なし (G HUB) | **実機検証済** (プロファイル 3 枚・0xF0・40 ボタン (G-shift 側を含む)・LED・ポーリング・DPI の保存バイト、プロファイル/DPI 切替。書き込み後 1 秒は GET しない — PROTOCOL_NOTES §7.4)。書き換え後の実動作は未目視 |
-| NuPhy Air60 V2 | 19F5:3255 (有線 USB のみ) | FF60 / 61 | Via (`via/`、QMK VIA) | usevia.app | 読み書き実装済み・**実機未検証** (キーマップ全層・RGB Matrix・マクロ。偽 VIA キーボードでのテストのみ。Bluetooth は VIA の IF が無く対象外 — PROTOCOL_NOTES §8) |
+| NuPhy Air60 V2 | 19F5:3255 (有線 USB のみ) | FF60 / 61 | Via (`via/`、QMK VIA) | usevia.app | 実機検証済 (macOS・有線、fw 1.1.5・VIA 12): キーマップ全層・RGB Matrix・マクロの読み取りと、キー・照明・マクロの書き込み往復。電源再投入後の保存は未確認。Bluetooth は VIA の IF が無く対象外 — PROTOCOL_NOTES §8 |
 
 **接続方式でプロトコルが変わる点に注意**: mouse.fit の新プロトコル (64B feature report) は
 有線機種専用 — 8K ドングルは Windows の feature report を一切持たず、ドングル経由は
