@@ -80,6 +80,16 @@ pub fn mods_of(m: &Modifiers) -> u8 {
     b
 }
 
+/// アプリ自身のショートカットの表記。押下の判定は `Modifiers::secondary`
+/// (Windows は Ctrl、macOS は ⌘) なので、表記も同じく OS で分ける。
+pub mod hint {
+    const MAC: bool = cfg!(target_os = "macos");
+    pub const PALETTE: &str = if MAC { "⌘K" } else { "Ctrl+K" };
+    pub const UNDO: &str = if MAC { "⌘Z" } else { "Ctrl+Z" };
+    /// macOS の慣習に合わせて ⌘⇧Z (⌘Y でも効く)。
+    pub const REDO: &str = if MAC { "⌘⇧Z" } else { "Ctrl+Y" };
+}
+
 /// ショートカットの表示 ("Ctrl+Shift+A")。
 pub fn stroke_label(s: devhub_core::KeyStroke) -> String {
     let mut out = devhub_core::keys::mods_label(s.mods);

@@ -3,6 +3,7 @@
 `Cargo.toml` の `[patch.crates-io]` が、crates.io の `gpui-pre` / `gpui-pre-windows` **0.3.11** の代わりに
 このディレクトリを使う。どちらも Apache-2.0 (各 `LICENSE-APACHE` を参照)。元は Zed の GPUI。
 改変箇所には `DEVHUB` のコメントを付けている。
+macOS のビルドを通すため、`gpui-pre-apple` / `gpui-pre-macos` (0.3.12) も同じ形で差し替えている (Metal 描画は無改造)。
 
 ## 原本との差分 (crates.io 0.3.11 比)
 
@@ -12,6 +13,8 @@
 | `gpui-pre-windows/src/backdrop.rs` (新規) | ダウンサンプル → 分離ブラー → 屈折・彩度・明るさ・リムライトの合成 |
 | `gpui-pre-windows/src/gpu_timer.rs` (新規) | `DEVHUB_GPUI_GPUTIME=1` のときだけ動く GPU タイムスタンプ計測 |
 | `gpui-pre-windows/src/directx_renderer.rs`, `shaders.hlsl`, `build.rs` | backdrop 用パスとシェーダーの組み込み |
+| `gpui-pre-apple/src/metal_renderer.rs` | macOS 用 (0.3.12)。上の `scene.rs` の追加 (`nearest`・`Backdrops`) に合わせて match を直すだけ。Metal は backdrop を描かず、最近傍サンプラも使わない |
+| `gpui-pre-macos/src/window.rs` | macOS 用 (0.3.12)。Rust 1.95 で unstable な `Option::map_or_default` 3 か所を `map(..).unwrap_or_default()` に |
 
 `Cargo.toml.orig` は crates.io 配布物のもの。行末が原本と違うため、単純な diff は行数が膨らむ。
 差分を取るなら `diff --strip-trailing-cr` を使う。

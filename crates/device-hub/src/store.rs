@@ -899,10 +899,7 @@ impl Hub {
                     return manual.then(|| (format!("{name} のファームウェアは最新です"), false));
                 }
                 if self.fw_native {
-                    let _ = notify_rust::Notification::new()
-                        .summary("Device HUB")
-                        .body(&format!("{name} の新しいファームウェアが公開されています"))
-                        .show();
+                    crate::notify::show(format!("{name} の新しいファームウェアが公開されています"));
                 }
                 Some((
                     format!("{name} の新しいファームウェアが公開されています"),

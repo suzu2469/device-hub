@@ -3,6 +3,7 @@
 //!
 //! - **スタートアップ登録**: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` に
 //!   `"<exe>" --background` を書く (管理者権限不要・ユーザー単位)。
+//!   macOS は `~/Library/LaunchAgents/<AGENT_ID>.plist` (RunAtLoad) で同じことをする。
 //! - **タスクトレイ**: 専用スレッドに隠しウィンドウ + `Shell_NotifyIconW`。
 //!   左クリック/ダブルクリックで窓を開き、右クリックでメニュー (開く / 終了)。
 //!   エクスプローラー再起動 (`TaskbarCreated`) でアイコンを付け直す。
@@ -11,7 +12,10 @@
 //!
 //! GPUI 側とはアトミック変数でやり取りする (トレイスレッドは GPUI に触らない)。
 //! UI のティックが `take_request()` を拾って窓を出す/終了する。
-//! Windows 以外では何もしない (ビルドだけ通す)。
+//!
+//! macOS はトレイの代わりにメニューバー (`NSStatusItem`) に出す。電池残量はアイコンの横に
+//! 文字で並べ、クリックで開くメニューに 1 台ずつと 開く / 終了 を置く。
+//! それ以外の OS では何もしない (ビルドだけ通す)。
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
@@ -45,8 +49,8 @@ pub fn take_request() -> Option<Request> {
     }
 }
 
-#[allow(dead_code)]
-fn post(r: Request) {
+/// 依頼を置く (トレイのメニュー・2 つ目の起動・macOS の再オープンから)。UI ティックが拾う。
+pub fn post(r: Request) {
     let v = match r {
         Request::Show => 1,
         Request::Quit => 2,
@@ -57,6 +61,45 @@ fn post(r: Request) {
     }
     REQUEST.store(v, Ordering::Release);
 }
+
+/// トレイ / メニューバーに出す電池 1 台分 (caps.battery があり、残量が読めたデバイス)。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatteryReading {
+    pub name: String,
+    pub percent: u8,
+    pub charging: bool,
+}
+
+/// 1 台分の表示 (`"HTS Plus Pro 87%"` / `"HTS Plus Pro 87% 充電中"`)。
+fn reading_label(r: &BatteryReading) -> String {
+    format!(
+        "{} {}{}",
+        r.name,
+        r.percent,
+        if r.charging { "% 充電中" } else { "%" }
+    )
+}
+
+/// トレイのツールチップ (`"Device HUB · HTS Plus Pro 87% · SU66 Max 40% 充電中"`)。
+pub fn tooltip(readings: &[BatteryReading]) -> String {
+    if readings.is_empty() {
+        return "Device HUB".into();
+    }
+    let parts: Vec<String> = readings.iter().map(reading_label).collect();
+    format!("Device HUB · {}", parts.join(" · "))
+}
+
+/// メニューバーの短い表示 (`"87% · ⚡︎40%"`)。電池を報告するデバイスが無ければ空。
+pub fn menu_title(readings: &[BatteryReading]) -> String {
+    let parts: Vec<String> = readings
+        .iter()
+        .map(|r| format!("{}{}%", if r.charging { BOLT } else { "" }, r.percent))
+        .collect();
+    parts.join(" · ")
+}
+
+/// 充電中の印。U+FE0E で絵文字ではなく文字 (メニューバーの文字色) として描かせる。
+const BOLT: &str = "\u{26A1}\u{FE0E}";
 
 /// トレイアイコンが出ているか (出ていないのに隠すと戻せないので、隠す前に確認する)。
 pub fn tray_active() -> bool {
@@ -143,7 +186,11 @@ mod imp {
         false
     }
 
-    pub fn set_tooltip(text: &str) {
+    pub fn set_status(readings: &[BatteryReading]) {
+        set_tooltip(&tooltip(readings));
+    }
+
+    fn set_tooltip(text: &str) {
         let class = wide("DeviceHubTray");
         let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
         if hwnd.is_null() {
@@ -412,7 +459,419 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+// ==================================================================== macOS 実装
+
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::*;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, NSObject, Sel};
+    use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{
+        NSCellImagePosition, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem,
+        NSVariableStatusItemLength,
+    };
+    use objc2_foundation::{
+        NSDistributedNotificationCenter, NSNotificationSuspensionBehavior, NSString,
+    };
+    use std::cell::RefCell;
+
+    /// 2 つ目の起動が、先に居るプロセスへ「窓を出して」と頼む分散通知。
+    const SHOW_NOTIFICATION: &str = "com.devicehub.DeviceHub.show";
+
+    define_class!(
+        // SAFETY: NSObject に継承の制約は無く、Drop も実装しない。
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "DeviceHubStatusMenuTarget"]
+        struct MenuTarget;
+
+        impl MenuTarget {
+            #[unsafe(method(openHub:))]
+            fn open_hub(&self, _sender: Option<&AnyObject>) {
+                post(Request::Show);
+            }
+
+            #[unsafe(method(quitHub:))]
+            fn quit_hub(&self, _sender: Option<&AnyObject>) {
+                post(Request::Quit);
+            }
+        }
+    );
+
+    impl MenuTarget {
+        fn new(mtm: MainThreadMarker) -> Retained<Self> {
+            let this = Self::alloc(mtm).set_ivars(());
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    /// メニューバーの項目。AppKit はメインスレッド専用なので thread_local に置く
+    /// (`init` も GPUI の UI ティックもメインスレッドで動く)。
+    struct Tray {
+        item: Retained<NSStatusItem>,
+        /// NSMenuItem は target を弱参照で持つので、ここで生かしておく。
+        target: Retained<MenuTarget>,
+        /// 最後に反映した電池表示 (変わったときだけメニューを作り直す)。
+        shown: Option<Vec<BatteryReading>>,
+    }
+
+    thread_local! {
+        static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
+    }
+
+    pub fn start_tray() {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let created = TRAY.with_borrow_mut(|tray| {
+            if tray.is_some() {
+                return false;
+            }
+            let item =
+                NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+            if let Some(button) = item.button(mtm) {
+                let symbol = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                    &NSString::from_str("computermouse"),
+                    Some(&NSString::from_str("Device HUB")),
+                );
+                if let Some(img) = symbol {
+                    // テンプレート画像: メニューバーの明暗に合わせて OS が色を付ける。
+                    img.setTemplate(true);
+                    button.setImage(Some(&img));
+                }
+                button.setImagePosition(NSCellImagePosition::ImageLeft);
+            }
+            let target = MenuTarget::new(mtm);
+            // 2 つ目の起動 (single_instance) からの「開く」も同じ target で受ける。
+            // 隠れている (非アクティブ) 間も届くよう DeliverImmediately で登録する。
+            // SAFETY: openHub: は MenuTarget が実装し、引数 (NSNotification) は使わない。
+            unsafe {
+                NSDistributedNotificationCenter::defaultCenter()
+                    .addObserver_selector_name_object_suspensionBehavior(
+                        &target,
+                        sel!(openHub:),
+                        Some(&NSString::from_str(SHOW_NOTIFICATION)),
+                        None,
+                        NSNotificationSuspensionBehavior::DeliverImmediately,
+                    );
+            }
+            *tray = Some(Tray {
+                item,
+                target,
+                shown: None,
+            });
+            true
+        });
+        if created {
+            // 電池がまだ読めていなくても 開く / 終了 のメニューは付けておく。
+            set_status(&[]);
+            TRAY_UP.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn set_status(readings: &[BatteryReading]) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        TRAY.with_borrow_mut(|tray| {
+            let Some(tray) = tray else {
+                return;
+            };
+            if tray.shown.as_deref() == Some(readings) {
+                return;
+            }
+            tray.shown = Some(readings.to_vec());
+            if let Some(button) = tray.item.button(mtm) {
+                button.setTitle(&NSString::from_str(&menu_title(readings)));
+                button.setToolTip(Some(&NSString::from_str(&tooltip(readings))));
+            }
+            tray.item
+                .setMenu(Some(&build_menu(mtm, &tray.target, readings)));
+            if std::env::var_os("DEVHUB_TRAY_LOG").is_some() {
+                log_status(mtm, &tray.item);
+            }
+        });
+    }
+
+    /// 電池 1 台ずつ (押せない行) → 区切り → 開く / 終了。
+    fn build_menu(
+        mtm: MainThreadMarker,
+        target: &MenuTarget,
+        readings: &[BatteryReading],
+    ) -> Retained<NSMenu> {
+        let menu = NSMenu::new(mtm);
+        menu.setAutoenablesItems(false);
+        for r in readings {
+            let row = menu_item(mtm, &reading_label(r), None, target);
+            row.setEnabled(false);
+            menu.addItem(&row);
+        }
+        if !readings.is_empty() {
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        menu.addItem(&menu_item(
+            mtm,
+            "Device HUB を開く",
+            Some(sel!(openHub:)),
+            target,
+        ));
+        menu.addItem(&menu_item(mtm, "終了", Some(sel!(quitHub:)), target));
+        menu
+    }
+
+    fn menu_item(
+        mtm: MainThreadMarker,
+        title: &str,
+        action: Option<Sel>,
+        target: &MenuTarget,
+    ) -> Retained<NSMenuItem> {
+        // SAFETY: action は MenuTarget が実装するセレクタだけを渡す。
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                mtm.alloc(),
+                &NSString::from_str(title),
+                action,
+                &NSString::new(),
+            )
+        };
+        if action.is_some() {
+            // SAFETY: target は Tray が生かしている。
+            unsafe { item.setTarget(Some(target)) };
+        }
+        item
+    }
+
+    /// `DEVHUB_TRAY_LOG` 指定時: 実際の NSStatusItem から読み戻した表示を stderr へ出す。
+    fn log_status(mtm: MainThreadMarker, item: &NSStatusItem) {
+        let button = item.button(mtm);
+        let title = button
+            .as_ref()
+            .map(|b| b.title().to_string())
+            .unwrap_or_default();
+        let tip = button
+            .as_ref()
+            .and_then(|b| b.toolTip())
+            .map(|t| t.to_string())
+            .unwrap_or_default();
+        let rows: Vec<String> = item
+            .menu(mtm)
+            .map(|m| {
+                (0..m.numberOfItems())
+                    .filter_map(|i| m.itemAtIndex(i))
+                    .map(|it| it.title().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        // 項目の窓 (メニューバーの層 25)。macOS 26 ではコントロールセンターが描くため
+        // CGWindowList にはこのプロセスの窓として出ない — ここで直接確かめる。
+        let window = button.as_ref().and_then(|b| b.window()).map(|w| {
+            let f = w.frame();
+            format!(
+                "level={} visible={} size={}x{}",
+                w.level(),
+                w.isVisible(),
+                f.size.width,
+                f.size.height
+            )
+        });
+        eprintln!("[tray] title={title:?} tooltip={tip:?} menu={rows:?} window={window:?}");
+    }
+
+    /// 検証用 (tests/tray_macos.rs): 実物の NSStatusItem。
+    #[doc(hidden)]
+    pub fn status_item() -> Option<Retained<NSStatusItem>> {
+        MainThreadMarker::new()?;
+        TRAY.with_borrow(|tray| tray.as_ref().map(|t| t.item.clone()))
+    }
+
+    pub fn remove_tray() {
+        if MainThreadMarker::new().is_some() {
+            TRAY.with_borrow_mut(|tray| {
+                if let Some(t) = tray.take() {
+                    NSStatusBar::systemStatusBar().removeStatusItem(&t.item);
+                    // SAFETY: start_tray で登録した observer をそのまま外す。
+                    unsafe {
+                        NSDistributedNotificationCenter::defaultCenter()
+                            .removeObserver_name_object(&t.target, None, None);
+                    }
+                }
+            });
+        }
+        TRAY_UP.store(false, Ordering::Release);
+    }
+
+    /// LaunchAgent のラベル (= plist のファイル名)。配布用 .app の CFBundleIdentifier と同じ。
+    const AGENT_ID: &str = "com.devicehub.DeviceHub";
+
+    fn agent_path() -> Option<std::path::PathBuf> {
+        let home = std::env::var_os("HOME")?;
+        Some(
+            std::path::PathBuf::from(home)
+                .join("Library/LaunchAgents")
+                .join(format!("{AGENT_ID}.plist")),
+        )
+    }
+
+    fn xml_escape(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
+    }
+
+    /// ログイン時に `<exe> --background` を 1 回起動する LaunchAgent。
+    fn launch_agent_plist(exe: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{AGENT_ID}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{}</string>
+		<string>{BACKGROUND_ARG}</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+</dict>
+</plist>
+"#,
+            xml_escape(exe)
+        )
+    }
+
+    /// plist が今の実行ファイルを指しているか。
+    fn agent_points_at(plist: &str, exe: &str) -> bool {
+        plist.contains(&format!("<string>{}</string>", xml_escape(exe)))
+    }
+
+    pub fn autostart_enabled() -> bool {
+        let (Some(path), Ok(exe)) = (agent_path(), std::env::current_exe()) else {
+            return false;
+        };
+        agent_enabled_at(&path, &exe.to_string_lossy())
+    }
+
+    pub fn set_autostart(on: bool) -> Result<(), String> {
+        let path = agent_path().ok_or("ホームフォルダが分かりません")?;
+        let exe = std::env::current_exe().map_err(|_| "実行ファイルの場所が分かりません")?;
+        set_agent_at(&path, &exe.to_string_lossy(), on)
+    }
+
+    /// 別の場所の実行ファイルを指していたら「無効」扱い (移動後に設定し直させる)。
+    fn agent_enabled_at(path: &std::path::Path, exe: &str) -> bool {
+        std::fs::read_to_string(path).is_ok_and(|p| agent_points_at(&p, exe))
+    }
+
+    fn set_agent_at(path: &std::path::Path, exe: &str, on: bool) -> Result<(), String> {
+        if !on {
+            return match std::fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                // 元から無いのも成功扱い。
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("LaunchAgent を削除できません ({e})")),
+            };
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("LaunchAgents フォルダを作れません ({e})"))?;
+        }
+        crate::atomic::write(path, &launch_agent_plist(exe))
+            .map_err(|e| format!("LaunchAgent を書けません ({e})"))
+    }
+
+    /// 設定フォルダの `instance.lock` を flock で掴む。掴めなければ先に居るプロセスへ
+    /// 分散通知で「開く」を頼んで false を返す (Windows の名前付きミューテックスと同じ役)。
+    pub fn single_instance() -> bool {
+        /// 掴んだロックはプロセスが終わるまで持ち続ける (終了で OS が外す)。
+        static LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+        let Some(dir) = crate::prefs::dir() else {
+            return true;
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        let Ok(file) = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("instance.lock"))
+        else {
+            return true;
+        };
+        match file.try_lock() {
+            Ok(()) => {
+                let _ = LOCK.set(file);
+                true
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                // SAFETY: userInfo は渡さない。
+                unsafe {
+                    NSDistributedNotificationCenter::defaultCenter()
+                        .postNotificationName_object_userInfo_deliverImmediately(
+                            &NSString::from_str(SHOW_NOTIFICATION),
+                            None,
+                            None,
+                            true,
+                        );
+                }
+                false
+            }
+            // ロックできないファイルシステム: 二重起動の防止は諦めて起動する。
+            Err(std::fs::TryLockError::Error(_)) => true,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn launch_agent_runs_this_exe_in_background_at_login() {
+            let exe = "/Applications/Device HUB.app/Contents/MacOS/device-hub";
+            let plist = launch_agent_plist(exe);
+            assert!(plist.contains("<string>com.devicehub.DeviceHub</string>"));
+            assert!(plist.contains(
+                "<string>/Applications/Device HUB.app/Contents/MacOS/device-hub</string>\n\t\t<string>--background</string>"
+            ));
+            assert!(plist.contains("<key>RunAtLoad</key>\n\t<true/>"));
+            assert!(agent_points_at(&plist, exe));
+            assert!(!agent_points_at(&plist, "/tmp/device-hub"));
+        }
+
+        #[test]
+        fn autostart_toggle_writes_and_removes_the_agent() {
+            let dir = std::env::temp_dir().join(format!("devhub-agent-{}", std::process::id()));
+            let path = dir.join("LaunchAgents").join(format!("{AGENT_ID}.plist"));
+            let exe = "/Applications/Device HUB.app/Contents/MacOS/device-hub";
+            assert!(!agent_enabled_at(&path, exe));
+            set_agent_at(&path, exe, true).unwrap();
+            assert!(agent_enabled_at(&path, exe));
+            // 実行ファイルを動かしたら無効扱い。
+            assert!(!agent_enabled_at(&path, "/tmp/device-hub"));
+            set_agent_at(&path, exe, false).unwrap();
+            assert!(!path.exists());
+            // 元から無いものを消すのも成功。
+            set_agent_at(&path, exe, false).unwrap();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn launch_agent_escapes_the_path() {
+            let plist = launch_agent_plist("/Users/a&b/<x>/device-hub");
+            assert!(plist.contains("<string>/Users/a&amp;b/&lt;x&gt;/device-hub</string>"));
+            assert!(agent_points_at(&plist, "/Users/a&b/<x>/device-hub"));
+        }
+    }
+}
+
+// ==================================================================== その他 (ビルドだけ通す)
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     pub fn autostart_enabled() -> bool {
         false
@@ -425,21 +884,20 @@ mod imp {
     pub fn single_instance() -> bool {
         true
     }
-    pub fn set_tooltip(_text: &str) {}
-    pub fn hide_window(_hwnd: isize) {}
-    pub fn show_window(_hwnd: isize) {}
-    pub fn window_hidden(_hwnd: isize) -> bool {
-        false
-    }
+    pub fn set_status(_readings: &[super::BatteryReading]) {}
 }
 
-pub use imp::{hide_window, remove_tray, set_tooltip, show_window, single_instance, start_tray, window_hidden};
+#[cfg(target_os = "macos")]
+pub use imp::status_item;
+#[cfg(windows)]
+pub use imp::{hide_window, show_window, window_hidden};
+pub use imp::{remove_tray, set_status, single_instance, start_tray};
 
 /// スタートアップ登録の状態 (0 = 未確認, 1 = 無効, 2 = 有効)。描画のたびに
 /// レジストリを読まないようキャッシュする。
 static AUTOSTART: AtomicU8 = AtomicU8::new(0);
 
-/// Windows ログイン時に自動起動するか (レジストリが正)。
+/// ログイン時に自動起動するか (Windows はレジストリ、macOS は LaunchAgent が正)。
 pub fn autostart_enabled() -> bool {
     match AUTOSTART.load(Ordering::Acquire) {
         0 => {
@@ -458,6 +916,13 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// アプリを終了する (トレイの「終了」・最後の窓を閉じたとき・macOS の ⌘Q で共通)。
+/// 先にトレイアイコンを消す (残ると幽霊アイコンになる)。
+pub fn quit(cx: &gpui_kit::App) {
+    remove_tray();
+    cx.quit();
+}
+
 /// 起動時の初期化: トレイを出し、× の挙動を prefs に合わせる。
 pub fn init(prefs: &mut crate::prefs::Prefs) {
     set_close_to_tray(prefs.close_to_tray);
@@ -467,6 +932,39 @@ pub fn init(prefs: &mut crate::prefs::Prefs) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reading(name: &str, percent: u8, charging: bool) -> BatteryReading {
+        BatteryReading {
+            name: name.into(),
+            percent,
+            charging,
+        }
+    }
+
+    #[test]
+    fn tooltip_lists_each_device_after_the_app_name() {
+        assert_eq!(tooltip(&[]), "Device HUB");
+        assert_eq!(
+            tooltip(&[
+                reading("HTS Plus Pro", 87, false),
+                reading("SU66 Max", 40, true)
+            ]),
+            "Device HUB · HTS Plus Pro 87% · SU66 Max 40% 充電中"
+        );
+    }
+
+    #[test]
+    fn menu_title_is_compact_and_marks_charging() {
+        assert_eq!(menu_title(&[]), "");
+        assert_eq!(menu_title(&[reading("HTS Plus Pro", 87, false)]), "87%");
+        assert_eq!(
+            menu_title(&[
+                reading("HTS Plus Pro", 87, false),
+                reading("SU66 Max", 40, true)
+            ]),
+            "87% · \u{26A1}\u{FE0E}40%"
+        );
+    }
 
     #[test]
     fn quit_is_not_overwritten_by_show() {

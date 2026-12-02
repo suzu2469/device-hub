@@ -106,6 +106,19 @@ cargo clippy --workspace --locked -- -D warnings
 
 Windows x64、Rust 1.95.0 (`rust-toolchain.toml`) です。
 
+## macOS
+
+同じコマンドで macOS 11 以降でもビルド・実行できます (Apple Silicon のデモデバイスで確認。対応デバイスの実機は Mac でまだ試していません)。
+
+```sh
+scripts/package-macos.sh                     # dist/Device HUB.app (ad-hoc 署名)
+DEVHUB_TRAY_LOG=1 cargo run -p device-hub    # メニューバー項目の表示をログに出す
+```
+
+macOS で動くもの: HID 経由のデバイス設定、メニューバーの電池残量表示 (メニューにデバイスごとの残量と 開く / 終了)、閉じても常駐、`~/Library/LaunchAgents/com.devicehub.DeviceHub.plist` によるログイン時起動、二重起動の防止、アプリごとの自動プロファイル、⌘ のショートカット (⌘K・⌘Z・⌘⇧Z・⌘H・⌘Q)。
+
+Windows のみ: Raw Input / USBPcap のポーリング実測、計測中のカーソル固定、OBS プラグイン、音に合わせたライティング (WASAPI)、ワーキングセットの縮小、Liquid Glass の GPU 背景 (macOS では不透明な面)、壁紙の最近傍拡大。
+
 ## ライセンスと注意
 
 MIT OR Apache-2.0。第三者情報は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。Device HUB は非公式で、各デバイスメーカーとは関係ありません。

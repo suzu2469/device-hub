@@ -529,7 +529,7 @@ impl Shell {
                         if ticks >= 3 {
                             this.check_app_update(false, cx);
                         }
-                        crate::resident::set_tooltip(&this.tray_tip());
+                        crate::resident::set_status(&this.battery_readings());
                     })
                     .is_ok();
                 if !alive {
@@ -636,12 +636,13 @@ impl Shell {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
 
-        window.on_window_should_close(cx, |window, _cx| {
+        window.on_window_should_close(cx, |_window, _cx| {
             if crate::resident::should_hide_on_close() {
                 #[cfg(windows)]
-                crate::resident::hide_window(window_hwnd(window));
-                #[cfg(not(windows))]
-                let _ = window;
+                crate::resident::hide_window(window_hwnd(_window));
+                // macOS は窓ではなくアプリごと隠す (Dock・⌘Tab・メニューバーの「開く」で戻る)。
+                #[cfg(target_os = "macos")]
+                _cx.hide();
                 false
             } else {
                 true
@@ -659,13 +660,13 @@ impl Shell {
                         Some(crate::resident::Request::Show) => {
                             #[cfg(windows)]
                             crate::resident::show_window(_this.hwnd);
+                            // 隠したアプリを戻してから窓を前面へ。
+                            #[cfg(target_os = "macos")]
+                            cx.activate(true);
                             window.activate_window();
                             cx.notify();
                         }
-                        Some(crate::resident::Request::Quit) => {
-                            crate::resident::remove_tray();
-                            cx.quit();
-                        }
+                        Some(crate::resident::Request::Quit) => crate::resident::quit(cx),
                         None => {}
                     })
                     .is_ok();
@@ -1105,7 +1106,10 @@ impl Shell {
         st.profile.active = cur.profile.active;
         match self.apply_state(&st, true, cx) {
             RestoreOutcome::Applied(n) => self.toast(
-                format!("「{name}」を適用しました ({n} 項目) — Ctrl+Z で戻せます"),
+                format!(
+                    "「{name}」を適用しました ({n} 項目) — {} で戻せます",
+                    crate::keycode::hint::UNDO
+                ),
                 false,
                 cx,
             ),
@@ -1493,20 +1497,22 @@ impl Shell {
             && matches!(self.route, Route::Device(_))
         {
             self.test_key(e, true, cx);
-            if !(m.control && matches!(e.keystroke.key.as_str(), "z" | "y" | "k")) {
+            if !(m.secondary(cx) && matches!(e.keystroke.key.as_str(), "z" | "y" | "k")) {
                 return;
             }
         }
+        // アプリのショートカットは Windows が Ctrl、macOS が ⌘ (表記は keycode::hint)。
+        let cmd = m.secondary(cx);
         match e.keystroke.key.as_str() {
             "escape" if self.popup.take().is_some() || self.modal.take().is_some() => {
                 cx.notify();
             }
-            "k" if m.control => {
+            "k" if cmd => {
                 self.open_palette(window, cx);
             }
-            "z" if m.control && !m.shift && root_focused && self.modal.is_none() => self.undo(cx),
-            "y" if m.control && root_focused && self.modal.is_none() => self.redo(cx),
-            "z" if m.control && m.shift && root_focused && self.modal.is_none() => self.redo(cx),
+            "z" if cmd && !m.shift && root_focused && self.modal.is_none() => self.undo(cx),
+            "y" if cmd && root_focused && self.modal.is_none() => self.redo(cx),
+            "z" if cmd && m.shift && root_focused && self.modal.is_none() => self.redo(cx),
             "left" | "right"
                 if root_focused
                     && self.modal.is_none()
@@ -1519,7 +1525,7 @@ impl Shell {
             {
                 self.dpi_key_sel(if e.keystroke.key == "left" { -1 } else { 1 }, cx);
             }
-            "a" if e.keystroke.modifiers.control && self.modal.is_none() => {
+            "a" if cmd && self.modal.is_none() => {
                 if let Some(n) = self.keyboard_len() {
                     if matches!(self.tab, Tab::Trigger | Tab::Lighting) {
                         self.kb_sel = (0..n).collect();
@@ -1636,31 +1642,25 @@ impl Shell {
             .map(|k| k.layout.len())
     }
 
-    fn tray_tip(&self) -> String {
-        let mut parts = vec![];
-        for s in self.hub.sessions.values() {
-            let has_cap = s.caps.as_ref().is_some_and(|c| c.battery);
-            if !has_cap {
-                continue;
-            }
-            if let Some((pct, charging)) = s
-                .info
-                .battery
-                .and_then(|b| b.percent.map(|pct| (pct, b.charging)))
-            {
-                parts.push(format!(
-                    "{} {}{}",
-                    s.info.name,
-                    pct,
-                    if charging { "% 充電中" } else { "%" }
-                ));
-            }
-        }
-        if parts.is_empty() {
-            "Device HUB".into()
-        } else {
-            format!("Device HUB · {}", parts.join(" · "))
-        }
+    /// 電池残量を報告しているデバイス (トレイ / メニューバー用)。
+    /// 名前順に並べる (HashMap の順のままだとメニューバーの表示が入れ替わる)。
+    fn battery_readings(&self) -> Vec<crate::resident::BatteryReading> {
+        let mut v: Vec<_> = self
+            .hub
+            .sessions
+            .values()
+            .filter(|s| s.caps.as_ref().is_some_and(|c| c.battery))
+            .filter_map(|s| {
+                let b = s.info.battery?;
+                Some(crate::resident::BatteryReading {
+                    name: s.info.name.clone(),
+                    percent: b.percent?,
+                    charging: b.charging,
+                })
+            })
+            .collect();
+        v.sort_by(|a, b| a.name.cmp(&b.name));
+        v
     }
 
     /// 開いているデバイスのセッション。
@@ -1804,7 +1804,7 @@ impl Shell {
                                 div()
                                     .text_size(px(10.5))
                                     .text_color(p.faint)
-                                    .child("Ctrl+K"),
+                                    .child(crate::keycode::hint::PALETTE),
                             )
                             .on_click(cx.listener(|this, _, w, cx| this.open_palette(w, cx))),
                     )

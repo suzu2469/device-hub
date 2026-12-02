@@ -19,6 +19,7 @@ pub mod glass;
 pub mod keycode;
 pub mod livefx;
 pub mod motion;
+pub mod notify;
 pub mod overlay;
 pub mod pages;
 pub mod palette;

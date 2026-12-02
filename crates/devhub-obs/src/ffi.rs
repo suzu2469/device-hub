@@ -9,9 +9,20 @@ use core::ffi::c_void;
 
 type CStr8 = *const u8;
 
+#[cfg(windows)]
 extern "C" {
     fn GetModuleHandleA(name: CStr8) -> *mut c_void;
     fn GetProcAddress(m: *mut c_void, name: CStr8) -> *mut c_void;
+}
+
+// Windows 以外に obs.dll は無い: ホストが見つからない扱いにして `resolve()` は None を返す。
+#[cfg(not(windows))]
+unsafe fn GetModuleHandleA(_name: CStr8) -> *mut c_void {
+    core::ptr::null_mut()
+}
+#[cfg(not(windows))]
+unsafe fn GetProcAddress(_m: *mut c_void, _name: CStr8) -> *mut c_void {
+    core::ptr::null_mut()
 }
 
 fn sym(m: *mut c_void, name: &'static [u8]) -> *mut c_void {

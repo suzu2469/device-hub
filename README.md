@@ -110,6 +110,19 @@ cargo clippy --workspace --locked -- -D warnings
 
 Windows x64, Rust 1.95.0 (`rust-toolchain.toml`). OBS plugin packaging is described in [docs/QUICKSTART_JA.md](docs/QUICKSTART_JA.md) and [docs/OBS_OVERLAY.md](docs/OBS_OVERLAY.md).
 
+## macOS
+
+The same commands build and run the app on macOS 11 or later (tested on Apple Silicon with the demo devices; no supported device has been tried on a Mac yet).
+
+```sh
+scripts/package-macos.sh                     # dist/Device HUB.app (ad-hoc signed)
+DEVHUB_TRAY_LOG=1 cargo run -p device-hub    # log what the menu bar item shows
+```
+
+Works on macOS: the device pages over HID, a menu bar item with each device's battery level (its menu lists the devices plus Open and Quit), hide on close, login start through `~/Library/LaunchAgents/com.devicehub.DeviceHub.plist`, single instance, per-application profiles, and ⌘ shortcuts (⌘K, ⌘Z, ⌘⇧Z, ⌘H, ⌘Q).
+
+Windows only: Raw Input and USBPcap polling-rate measurement, cursor clipping during measurement, the OBS plugin, audio-reactive lighting (WASAPI), working-set trimming, the Liquid Glass GPU backdrop (surfaces stay opaque on macOS), and nearest-neighbour wallpaper scaling.
+
 ## License
 
 MIT OR Apache-2.0. Third-party notices: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

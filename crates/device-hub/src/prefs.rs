@@ -193,11 +193,16 @@ impl Default for Prefs {
     }
 }
 
-fn path() -> Option<PathBuf> {
+/// アプリの設定フォルダ (`%APPDATA%\\DeviceHub`、無ければ `~/.config/DeviceHub`)。
+pub fn dir() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("DeviceHub").join("prefs.json"))
+    Some(base.join("DeviceHub"))
+}
+
+fn path() -> Option<PathBuf> {
+    Some(dir()?.join("prefs.json"))
 }
 
 impl Prefs {

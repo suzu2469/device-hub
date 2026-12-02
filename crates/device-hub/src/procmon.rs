@@ -58,18 +58,34 @@ pub fn foreground_app_path() -> Option<String> {
     }
 }
 
-/// 前面ウィンドウの exe 名 (小文字・拡張子つき)。
-#[cfg(windows)]
+/// 前面アプリの実行ファイル (小文字のフルパス)。macOS は NSWorkspace の frontmostApplication。
+#[cfg(target_os = "macos")]
+pub fn foreground_app_path() -> Option<String> {
+    objc2::rc::autoreleasepool(|_| {
+        let app = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        executable_path(&app)
+    })
+}
+
+/// `NSRunningApplication` の実行ファイル (小文字のフルパス。例 `/applications/safari.app/contents/macos/safari`)。
+#[cfg(target_os = "macos")]
+fn executable_path(app: &objc2_app_kit::NSRunningApplication) -> Option<String> {
+    let path = app.executableURL()?.path()?.to_string();
+    (!path.is_empty()).then(|| path.to_lowercase())
+}
+
+/// 前面ウィンドウの exe 名 (小文字・Windows は拡張子つき)。
+#[cfg(any(windows, target_os = "macos"))]
 pub fn foreground_app() -> Option<String> {
     foreground_app_path().and_then(|p| p.rsplit(['\\', '/']).next().map(str::to_string))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn foreground_app_path() -> Option<String> {
     None
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn foreground_app() -> Option<String> {
     None
 }
@@ -151,7 +167,35 @@ pub fn running_apps() -> Vec<(String, String)> {
     }
 }
 
-#[cfg(not(windows))]
+/// macOS: Dock に出る (Regular) アプリ = 前面になり得るものだけ `(実行ファイル, 表示名)`。
+/// 先頭は現在前面のアプリ。
+#[cfg(target_os = "macos")]
+pub fn running_apps() -> Vec<(String, String)> {
+    use objc2_app_kit::{NSApplicationActivationPolicy, NSWorkspace};
+    use std::collections::BTreeMap;
+    objc2::rc::autoreleasepool(|_| {
+        let mut map: BTreeMap<String, String> = BTreeMap::new();
+        for app in NSWorkspace::sharedWorkspace().runningApplications() {
+            if app.activationPolicy() != NSApplicationActivationPolicy::Regular {
+                continue;
+            }
+            let Some(exe) = executable_path(&app) else {
+                continue;
+            };
+            let name = app
+                .localizedName()
+                .map(|n| n.to_string())
+                .unwrap_or_default();
+            map.entry(exe).or_insert(name);
+        }
+        let fg = foreground_app_path().unwrap_or_default();
+        let mut v: Vec<(String, String)> = map.into_iter().collect();
+        v.sort_by(|a, b| (b.0 == fg).cmp(&(a.0 == fg)).then_with(|| a.0.cmp(&b.0)));
+        v
+    })
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn running_apps() -> Vec<(String, String)> {
     vec![]
 }
@@ -532,6 +576,22 @@ mod tests {
             &rule("games/valorant"),
             "c:/other/valorant-win64-shipping.exe"
         ));
+    }
+
+    #[test]
+    fn rule_match_accepts_macos_executable_paths() {
+        let safari = "/applications/safari.app/contents/macos/safari";
+        assert!(rule_matches(&rule("Safari"), safari));
+        // 「実行中のアプリ」から選ぶと フルパスがそのまま入る。
+        assert!(rule_matches(
+            &rule("/Applications/Safari.app/Contents/MacOS/Safari"),
+            safari
+        ));
+        assert!(rule_matches(
+            &rule("Safari.app/Contents/MacOS/Safari"),
+            safari
+        ));
+        assert!(!rule_matches(&rule("chrome"), safari));
     }
 
     #[test]

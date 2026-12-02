@@ -179,6 +179,8 @@ impl Samples {
     }
 }
 
+// Windows 以外は受信ループが無く、テストからだけ使う (USBPcap は Windows 専用)。
+#[cfg_attr(not(windows), allow(dead_code))]
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Invalid USBPcap stream")
 }
@@ -192,6 +194,7 @@ fn now_us() -> u64 {
 
 /// pcap ストリームを読み、対象の成功した interrupt IN 完了 (データあり、
 /// Report ID 指定時は一致) だけを数える。時刻はキャプチャ時刻を使う。
+#[cfg_attr(not(windows), allow(dead_code))]
 fn consume(
     mut input: impl Read,
     target: Target,
@@ -247,6 +250,7 @@ fn consume(
 #[derive(Clone, Copy, Debug)]
 enum Stage {
     Open,
+    #[cfg_attr(not(windows), allow(dead_code))]
     Run,
 }
 
