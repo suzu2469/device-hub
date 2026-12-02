@@ -865,6 +865,7 @@ pub fn mouse_caps(wireless: bool, magnetic: bool) -> Capabilities {
         battery: wireless,
         peq: None,
         firmware_feed: None,
+        notice: None,
     }
 }
 
@@ -1238,6 +1239,7 @@ pub fn keyboard_caps() -> Capabilities {
         battery: false,
         peq: None,
         firmware_feed: None,
+        notice: None,
     }
 }
 
@@ -1508,6 +1510,7 @@ fn dac_caps() -> Capabilities {
             ],
         }),
         firmware_feed: None,
+        notice: None,
     }
 }
 

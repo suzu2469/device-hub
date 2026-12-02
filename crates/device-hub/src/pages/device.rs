@@ -73,6 +73,8 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap(px(16.))
+                    // ドライバの案内 (この接続では設定できない理由など) はどのタブでも上に出す。
+                    .when_some(caps.notice.as_deref(), |d, n| d.child(notice_card(n)))
                     .child(div().flex().child(bar))
                     .child(content)
                     .into_any_element()
@@ -495,4 +497,38 @@ impl Shell {
             .into_any_element(),
         )
     }
+}
+
+/// ドライバの案内 (`Capabilities::notice`)。どのデバイスでも同じ描き方。
+fn notice_card(text: &str) -> Div {
+    let p = theme::pal();
+    ui::card().child(
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .px(px(18.))
+            .py(px(14.))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(26.))
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(p.accent_soft)
+                    .child(ui::icon("info", 14., p.accent)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(13.))
+                    .line_height(px(19.))
+                    .text_color(p.fg)
+                    .child(text.to_string()),
+            ),
+    )
 }

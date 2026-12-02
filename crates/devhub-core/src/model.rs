@@ -1162,6 +1162,8 @@ pub struct Capabilities {
     pub peq: Option<PeqCaps>,
     /// 公式ファームウェアの配布元 (更新通知用)。無い機種は None。
     pub firmware_feed: Option<FirmwareFeed>,
+    /// デバイス画面の先頭に出す案内 (この接続では設定できない理由など、1 段落)。無ければ None。
+    pub notice: Option<String>,
 }
 
 /// 公式ファームウェアの配布元 (更新の「通知」だけ。書き込みは行わない)。
@@ -1190,6 +1192,7 @@ impl Capabilities {
             battery: false,
             peq: None,
             firmware_feed: None,
+            notice: None,
         }
     }
     pub fn setting(&self, id: &str) -> Option<&SettingSpec> {

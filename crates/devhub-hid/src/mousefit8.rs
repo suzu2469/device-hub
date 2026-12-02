@@ -1400,6 +1400,7 @@ fn build_caps(info: &DeviceInfo, m: &R8Model) -> Capabilities {
         firmware_feed: Some(FirmwareFeed::MouseFit {
             ui_folder: m.ui_folder.into(),
         }),
+        notice: None,
     }
 }
 
