@@ -1382,7 +1382,7 @@ QMK と VIA の docs から整理した (出典は §8.7)。ドライバは `cra
 
 - Bluetooth では 0001 (06/02/01/80) と 000C のコレクションしか見えず、hidapi の VID:PID は `0000:0000`
   (この Mac で `cargo run -p devhub-hid --example enum -- --all` を実行して確認)。VIA の IF が無いので
-  Bluetooth は検出しない。
+  Bluetooth では設定できない。macOS では電池残量だけを出す別の機器として一覧に出す (§9)。
 - コミュニティファームウェア (adi4086/qmk_firmware) は `19F5:3265` を名乗るが、独自キーやエフェクトの
   並びが純正と違うので登録していない。goyamamoto/qmk-firmware の移植版は `3255` のまま新しい QMK
   (プロトコル 13 の可能性がある) で動く。プロトコル 13 のキー番号は §8.3 のとおり扱えるが、エフェクト名と
@@ -1510,3 +1510,39 @@ QMK の 16 bit キーコードをそのまま catalog のコード (u32) にす�
 - NuPhy 公式 VIA 定義: nuphy.com「JSON files for NuPhy keyboards」の Air60 V2 (`nuphy-air60-v2-via.json`、2023-11-29)。
 - NuPhy の QMK ソース: [nuphy-src/qmk_firmware](https://github.com/nuphy-src/qmk_firmware) の `nuphy-keyboards` ブランチ
   `keyboards/nuphy/air60_v2/ansi` (VID/PID、層数 8、`VIA_PROTOCOL_VERSION 0x000C`、既定キーマップの層の役割)。
+
+## 9. Bluetooth の電池残量 — NuPhy Air60 V2 (macOS、`DriverKind::BtBattery`)
+
+Bluetooth で設定用の IF を出さない機種を、電池残量だけの機器として一覧に出す。ドライバは
+`crates/devhub-hid/src/bluetooth.rs`、機種は `registry::BT_MODELS`。デバイスには何も送らない。
+**macOS のみ**。Windows / Linux の scan は今までどおりで、この機器を出さない。
+
+- 検出: hidapi の列挙で製品名 (前後の空白・全角空白を除く) が `BT_MODELS` の `name_prefix` で始まるもの。
+  Air60 V2 は `"NuPhy Air60 V2 Bluetooth"` + 空白 + U+3000 + 空白を 5 つのコレクションで名乗るので、
+  機種ごとに 1 件にまとめる。ID は `bt:<model>`、VID:PID は `0000:0000`、model は有線の行と別
+  (`nuphy-air60-v2-bt`。プリセットを混ぜない)。scan では電池を問い合わせない。
+- 電池の出どころ (ドライバを開いたときと、UI が 30 秒ごとに呼ぶ `battery()`):
+  1. IOKit の電源一覧。公開 API の `IOPSCopyPowerSourcesInfo` は内蔵電池しか返さないので、
+     `pmset -g accps` と同じ非公開の `IOPSCopyPowerSourcesByType(4)` (4 = アクセサリ。0 = 全部、
+     1 = 内蔵電池、2 = UPS、3 = 内蔵 + UPS を実機で確認) を `dlsym` で引く。辞書の `Name` で照合し、
+     `Current Capacity` / `Max Capacity` を % にする。充電中は `Is Charging`、無ければ `Power Source State`
+     が `"AC Power"` のとき。シンボルが無ければ空 (アプリは落ちない)。
+  2. 1 に残量が無いときだけ `system_profiler SPBluetoothDataType -json -detailLevel mini`
+     (実測 0.13 秒) の `device_connected` → `device_batteryLevelMain` (`"100%"`)。充電中は報告されない。
+- 残量が無いとき: どちらの出どころにも残量が無ければ「不明」(機器は一覧に残り、電池の表示だけ出ない)。
+  どちらにも居なければ `battery()` は `Disconnected` を返し、UI は前の値を残す。
+- 画面: `Capabilities` は `battery: true` と `notice` (有線モードの案内) だけ。設定のタブは出ず、
+  「一般」タブはデバイス情報だけ (書き込めるものが無いのでプリセットとバックアップは出さない)。
+
+実機 (2026-12-02、macOS 26.6.1、Bluetooth LE で接続中):
+
+- `system_profiler` は 19 時台の一時期に `Battery Level: 100%` を出したが、19:56 以降は接続中でも
+  `Battery Level` の行が無かった (30 秒おきの記録)。同じ時間に `pmset -g accps` と IOPowerSources は
+  `66%` を返した。bluetoothd のログ (`CBPowerSource`) もこの機器の値を 1 分ごとに更新していた。
+  このため 1 を先に見る。
+- `cargo run -p devhub-hid --example btbattery`: `NuPhy Air60 V2 id=bt:nuphy-air60-v2-bt transport=Bluetooth`、
+  `battery(): 66%`、出どころ別に IOPowerSources `66%` / system_profiler `接続中・残量不明`。
+- アプリ (デモなし、`DEVHUB_TRAY_LOG=1`): メニューバーの表示が `66%`、ツールチップが
+  `Device HUB · NuPhy Air60 V2 66%`。
+- 未確認: 充電中の表示 (`Is Charging` / `AC Power` の実際の値)、残量が変わったときの追従、
+  IOPowerSources にも残量が無い状態。

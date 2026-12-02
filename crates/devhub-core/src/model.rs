@@ -81,6 +81,9 @@ pub enum DriverKind {
     /// QMK VIA (raw HID FF60:61 の 32 B レポート。キーマップ・RGB Matrix・マクロ)。
     /// 機種差 (配列・照明・独自キー) は devhub-hid の機種表で引く。
     Via,
+    /// Bluetooth で設定用 IF を出さない機種。電池残量だけを OS から読む (macOS の system_profiler)。
+    /// 機種は registry の `BT_MODELS` で製品名から引く。
+    BtBattery,
     /// 未割り当て (検出だけできる)。
     Unsupported,
 }
@@ -1159,6 +1162,8 @@ pub struct Capabilities {
     pub peq: Option<PeqCaps>,
     /// 公式ファームウェアの配布元 (更新通知用)。無い機種は None。
     pub firmware_feed: Option<FirmwareFeed>,
+    /// デバイス画面の先頭に出す案内 (この接続では設定できない理由など、1 段落)。無ければ None。
+    pub notice: Option<String>,
 }
 
 /// 公式ファームウェアの配布元 (更新の「通知」だけ。書き込みは行わない)。
@@ -1187,6 +1192,7 @@ impl Capabilities {
             battery: false,
             peq: None,
             firmware_feed: None,
+            notice: None,
         }
     }
     pub fn setting(&self, id: &str) -> Option<&SettingSpec> {

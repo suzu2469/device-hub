@@ -13,3 +13,7 @@ aes = "0.8"
 cbc = "0.1"
 md-5 = "0.10"
 base64 = "0.22"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Bluetooth 機器の電池 (IOKit IOPowerSources の CFDictionary を読む。bluetooth.rs)
+core-foundation = "0.10"

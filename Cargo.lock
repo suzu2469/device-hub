@@ -1225,6 +1225,7 @@ dependencies = [
  "aes",
  "base64 0.22.1",
  "cbc",
+ "core-foundation 0.10.1",
  "devhub-core",
  "hidapi",
  "md-5",

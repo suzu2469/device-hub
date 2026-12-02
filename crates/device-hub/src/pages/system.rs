@@ -59,6 +59,7 @@ impl Shell {
                         DriverKind::Hidpp => "Logicool HID++ 2.0".into(),
                         DriverKind::G600 => "Logicool G600 (独自プロトコル)".into(),
                         DriverKind::Via => "QMK VIA".into(),
+                        DriverKind::BtBattery => "Bluetooth (電池残量のみ)".into(),
                         DriverKind::Unsupported => "未対応".into(),
                     },
                 ))
@@ -66,8 +67,13 @@ impl Shell {
         );
 
         let model = info.model.clone();
-        let presets = self.presets_card(&model, cx);
-        let mut cards: Vec<AnyElement> = vec![info_card.into_any_element(), presets];
+        // 書き込める設定を 1 つも宣言しない (電池だけの Bluetooth 接続など) ときは、
+        // 保存しても空になるプリセットとバックアップを出さない。
+        let writable = !nothing_to_write(&caps);
+        let mut cards: Vec<AnyElement> = vec![info_card.into_any_element()];
+        if writable {
+            cards.push(self.presets_card(&model, cx));
+        }
 
         // ---- ファームウェア更新 (あれば最上段へ)
         if let Some(up) = self
@@ -344,7 +350,9 @@ impl Shell {
                     ),
                 )),
         );
-        cards.push(backup.into_any_element());
+        if writable {
+            cards.push(backup.into_any_element());
+        }
 
         cards.extend(self.section_cards(Tab::System, window, cx));
         ui::grid2(cards).into_any_element()
@@ -463,6 +471,16 @@ impl Shell {
         .child(body)
         .into_any_element()
     }
+}
+
+/// 書き込める設定を 1 つも宣言していない (状態を保存・復元しても何も変わらない)。
+fn nothing_to_write(c: &Capabilities) -> bool {
+    c.settings.is_empty()
+        && c.profiles.is_none()
+        && c.mouse.is_none()
+        && c.keyboard.is_none()
+        && c.lighting.is_empty()
+        && c.peq.is_none()
 }
 
 /// 「最終確認」用の相対時刻。

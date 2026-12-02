@@ -1,0 +1,35 @@
+{
+  "SPBluetoothDataType" : [
+    {
+      "controller_properties" : {
+        "controller_chipset" : "EXAMPLE",
+        "controller_state" : "attrib_on",
+        "controller_supportedServices" : "0x392039 < HFP AVRCP A2DP HID Braille LEA AACP GATT SerialPort >",
+        "controller_transport" : "PCIe"
+      },
+      "device_connected" : [
+        {
+          "Example Headset" : {
+            "device_minorType" : "Headset",
+            "device_services" : "0x80019 < HFP AVRCP A2DP ACL >"
+          }
+        },
+        {
+          "NuPhy Air60 V2 Bluetooth 　 " : {
+            "device_batteryLevelMain" : "100%",
+            "device_minorType" : "Keyboard",
+            "device_services" : "0x400000 < BLE >"
+          }
+        }
+      ],
+      "device_not_connected" : [
+        {
+          "Example Mouse" : {
+            "device_batteryLevelMain" : "40%",
+            "device_minorType" : "Mouse"
+          }
+        }
+      ]
+    }
+  ]
+}

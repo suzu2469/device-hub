@@ -1159,6 +1159,7 @@ fn build_caps(info: &DeviceInfo, m: &MfModel) -> Capabilities {
         battery: wireless,
         peq: None,
         firmware_feed: None,
+        notice: None,
     }
 }
 

@@ -3,7 +3,8 @@
 //! - `connect()` … hidapi を開いて `RealHub` を返す
 //! - `RealHub::scan` … `devhub_core::registry::KNOWN` に一致したインターフェースを
 //!   `DeviceInfo` として報告し、ID → HID path を `paths` に記録する
-//!   (HID で開けないドライバ種別は `supported: false`)。
+//!   (HID で開けないドライバ種別は `supported: false`)。macOS では Bluetooth の
+//!   電池専用機 (`registry::BT_MODELS`、`bluetooth.rs`) も製品名で拾う。
 //! - `RealHub::driver` … ID から記録済み path を開き、ドライバを作ってキャッシュする。
 //!   同じ ID には同じ `Arc` を返す (UI はデバイスごとのワーカー 1 本で呼ぶ)。
 
@@ -20,6 +21,9 @@ use std::sync::{Arc, Mutex};
 /// ATK 系ドライバ。診断 example (atkread) からも使うので公開。
 #[doc(hidden)]
 pub mod atk;
+/// Bluetooth の電池専用機 (macOS の system_profiler)。診断 example (btbattery) からも使うので公開。
+#[doc(hidden)]
+pub mod bluetooth;
 /// Logicool G600 ドライバ (独自 feature report)。
 mod g600;
 /// Logicool HID++ 2.0 ドライバ。
@@ -63,6 +67,7 @@ fn driver_ready(kind: DriverKind) -> bool {
         DriverKind::Hidpp => true,
         DriverKind::G600 => true,
         DriverKind::Via => true,
+        DriverKind::BtBattery => true,
         DriverKind::Unsupported => false,
     }
 }
@@ -151,6 +156,12 @@ impl HubBackend for RealHub {
                 board_id: None,
             });
         }
+        // Bluetooth で設定用 IF を出さない機種は製品名で拾い、電池だけを出す (macOS のみ)。
+        // 残量はここでは問い合わせない (scan は 2 秒ごと) — ドライバを開いたときと battery() で読む。
+        #[cfg(target_os = "macos")]
+        for m in bluetooth::detect(api.device_list().filter_map(|d| d.product_string())) {
+            out.push(bluetooth::device_info(m, None));
+        }
         // 抜かれた/差し直されたデバイスのキャッシュは死んだハンドル — パスが
         // 前回と一致するものだけ残し、他は捨てて次回 driver() で開き直す。
         self.drivers
@@ -165,6 +176,11 @@ impl HubBackend for RealHub {
     }
 
     fn driver(&self, id: &DeviceId) -> HubResult<Arc<dyn DeviceDriver>> {
+        // Bluetooth の電池専用機は HID を開かず状態も持たないので、キャッシュせず毎回作る。
+        #[cfg(target_os = "macos")]
+        if let Some(m) = bluetooth::model_of(id) {
+            return Ok(Arc::new(bluetooth::open(m)));
+        }
         if let Some(d) = self
             .drivers
             .lock()
@@ -304,7 +320,8 @@ impl RealHub {
             DriverKind::G600 => Arc::new(g600::open(dev, info)),
             // 機種差 (配列・照明・独自キー) は registry の model で via の機種表から引く。
             DriverKind::Via => Arc::new(via::open(dev, info)?),
-            DriverKind::Unsupported => {
+            // Bluetooth の電池専用機は HID を開かない (registry の KNOWN には載らない)。
+            DriverKind::Unsupported | DriverKind::BtBattery => {
                 return Err(HubError::NotImplemented("このデバイスのドライバ"))
             }
         };

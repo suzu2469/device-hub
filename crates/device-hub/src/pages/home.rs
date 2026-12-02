@@ -17,25 +17,18 @@ enum DeviceArt {
     Other,
 }
 
-/// 線画の種別は開いたセッションの caps だけで決める。
-/// caps がまだ届いていない最初の一瞬だけ DeviceKind の粗い分類に退避する。
+/// 線画の種別は開いたセッションの caps で決める。caps がまだ届いていないときと、
+/// 機器の種類を caps に持たない (電池だけの Bluetooth 接続など) ときは DeviceKind の粗い分類に退避する。
 fn device_art_kind(this: &Shell, d: &DeviceInfo) -> DeviceArt {
-    if let Some(caps) = this.hub.session(&d.id).and_then(|s| s.caps.as_ref()) {
-        if caps.mouse.is_some() {
-            DeviceArt::Mouse
-        } else if caps.keyboard.is_some() {
-            DeviceArt::Keyboard
-        } else if caps.peq.is_some() {
-            DeviceArt::Dac
-        } else {
-            DeviceArt::Other
-        }
-    } else {
-        match d.kind {
+    match this.hub.session(&d.id).and_then(|s| s.caps.as_ref()) {
+        Some(caps) if caps.mouse.is_some() => DeviceArt::Mouse,
+        Some(caps) if caps.keyboard.is_some() => DeviceArt::Keyboard,
+        Some(caps) if caps.peq.is_some() => DeviceArt::Dac,
+        _ => match d.kind {
             DeviceKind::Mouse => DeviceArt::Mouse,
             DeviceKind::Keyboard => DeviceArt::Keyboard,
             DeviceKind::Other => DeviceArt::Other,
-        }
+        },
     }
 }
 

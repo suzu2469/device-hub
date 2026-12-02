@@ -29,6 +29,15 @@ fn main() {
 
     let item = resident::status_item().expect("status item");
     let button = item.button(mtm).expect("status item button");
+    // 絵はキーボードの SF Symbol。名前がこの macOS で解決できないと画像が付かない。
+    assert_eq!(resident::TRAY_SYMBOL, "keyboard");
+    let image = button
+        .image()
+        .expect("status item image (SF Symbol が解決できない)");
+    assert!(
+        image.isTemplate(),
+        "メニューバーの明暗に追従するテンプレート画像"
+    );
     assert_eq!(button.title().to_string(), resident::menu_title(&readings));
     assert_eq!(
         button.toolTip().map(|t| t.to_string()),

@@ -479,6 +479,9 @@ mod imp {
     /// 2 つ目の起動が、先に居るプロセスへ「窓を出して」と頼む分散通知。
     const SHOW_NOTIFICATION: &str = "com.devicehub.DeviceHub.show";
 
+    /// メニューバーの絵 (SF Symbol の名前)。キーボードの絵にする。
+    pub const TRAY_SYMBOL: &str = "keyboard";
+
     define_class!(
         // SAFETY: NSObject に継承の制約は無く、Drop も実装しない。
         #[unsafe(super(NSObject))]
@@ -532,7 +535,7 @@ mod imp {
                 NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
             if let Some(button) = item.button(mtm) {
                 let symbol = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                    &NSString::from_str("computermouse"),
+                    &NSString::from_str(TRAY_SYMBOL),
                     Some(&NSString::from_str("Device HUB")),
                 );
                 if let Some(img) = symbol {
@@ -654,6 +657,11 @@ mod imp {
             .and_then(|b| b.toolTip())
             .map(|t| t.to_string())
             .unwrap_or_default();
+        // 絵 (SF Symbol) が付いているか。名前が解決できないと None のまま。
+        let image = button
+            .as_ref()
+            .and_then(|b| b.image())
+            .map(|i| format!("{TRAY_SYMBOL} template={}", i.isTemplate()));
         let rows: Vec<String> = item
             .menu(mtm)
             .map(|m| {
@@ -675,7 +683,7 @@ mod imp {
                 f.size.height
             )
         });
-        eprintln!("[tray] title={title:?} tooltip={tip:?} menu={rows:?} window={window:?}");
+        eprintln!("[tray] title={title:?} tooltip={tip:?} image={image:?} menu={rows:?} window={window:?}");
     }
 
     /// 検証用 (tests/tray_macos.rs): 実物の NSStatusItem。
@@ -888,7 +896,7 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
-pub use imp::status_item;
+pub use imp::{status_item, TRAY_SYMBOL};
 #[cfg(windows)]
 pub use imp::{hide_window, show_window, window_hidden};
 pub use imp::{remove_tray, set_status, single_instance, start_tray};
