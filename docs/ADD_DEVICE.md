@@ -26,7 +26,8 @@
 | LAMZU MAYA X V2 | 249b/実機依存 | feature report | `lamzu.rs` | LAMZU Aurora | プロトコル実装あり・一部未検証 (LAMZU_MAYA_X_V2_AUDIT2.md) |
 | Logicool G Pro Wireless (LIGHTSPEED) | 受信機 046D:C539 (C53A/C53D/C53F/C545/C547/C54D と有線 31 PID は機種表から登録) | FF00 / 02 | Hidpp (`hidpp/`、HID++ 2.0) | なし (G HUB) | **実機検証済** (名前・FW・電池・DPI・ポーリング・ボタン/LED の保存バイト・保存先切替。PROTOCOL_NOTES §6.6)。ボタン/LED 変更後の実動作は未目視 |
 | Logicool G600 | 046D:C24A (有線) | FF80 / 80 | G600 (`g600.rs`、独自 feature report) | なし (G HUB) | **実機検証済** (プロファイル 3 枚・0xF0・40 ボタン (G-shift 側を含む)・LED・ポーリング・DPI の保存バイト、プロファイル/DPI 切替。書き込み後 1 秒は GET しない — PROTOCOL_NOTES §7.4)。書き換え後の実動作は未目視 |
-| NuPhy Air60 V2 | 19F5:3255 (有線 USB のみ) | FF60 / 61 | Via (`via/`、QMK VIA) | usevia.app | 実機検証済 (macOS・有線、fw 1.1.5・VIA 12): キーマップ全層・RGB Matrix・マクロの読み取りと、キー・照明・マクロの書き込み往復。電源再投入後の保存は未確認。Bluetooth は VIA の IF が無く対象外 — PROTOCOL_NOTES §8 |
+| NuPhy Air60 V2 | 19F5:3255 (有線 USB のみ) | FF60 / 61 | Via (`via/`、QMK VIA) | usevia.app | 実機検証済 (macOS・有線、fw 1.1.5・VIA 12): キーマップ全層・RGB Matrix・マクロの読み取りと、キー・照明・マクロの書き込み往復。電源再投入後の保存は未確認。Bluetooth は VIA の IF が無いので次の行 — PROTOCOL_NOTES §8 |
+| NuPhy Air60 V2 (Bluetooth) | 0000:0000 (製品名で照合) | なし (0001 / 000C だけ) | BtBattery (`bluetooth.rs`、`registry::BT_MODELS`) | なし | **macOS のみ・実機検証済** (一覧に出る・電池残量・メニューバーの表示。画面の見た目は未目視): 設定はできず、画面に有線モードの案内を出す。Windows / Linux は列挙しない — PROTOCOL_NOTES §9 |
 
 **接続方式でプロトコルが変わる点に注意**: mouse.fit の新プロトコル (64B feature report) は
 有線機種専用 — 8K ドングルは Windows の feature report を一切持たず、ドングル経由は
@@ -176,6 +177,14 @@ caps は機種表から自動で組み立てる作りにしておく (BACKEND_BR
 1. `crates/devhub-core/src/model.rs` の `DriverKind` に variant を足す。
 2. `crates/devhub-hid/src/<name>/mod.rs` に `DeviceDriver` を実装。
 3. `crates/devhub-hid/src/lib.rs` の `driver()` と `driver_ready()` に分岐を足す。
+
+### 4.3a Bluetooth で設定 IF を出さない機種 (電池だけ、macOS)
+
+設定用の vendor IF が Bluetooth では出ない機種でも、一覧に出して電池残量を表示できる。
+`registry.rs` の `BT_MODELS` に 1 行 (`name_prefix` = HID の製品名の先頭、前後の空白・全角空白は除く。
+`model` は有線の行と別にする)。製品名は `cargo run -p devhub-hid --example enum -- --all` で、
+電池が OS に見えているかは `pmset -g accps` と `cargo run -p devhub-hid --example btbattery` で確かめる
+(PROTOCOL_NOTES §9)。
 
 ### 4.4 実装のチェックリスト
 
