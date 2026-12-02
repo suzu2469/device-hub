@@ -54,6 +54,24 @@ fn parse_percent(s: &str) -> Option<u8> {
     (n <= 100).then_some(n)
 }
 
+/// OS に接続中の Bluetooth 機器と電池を問い合わせる (macOS: system_profiler、実測 0.13 秒)。
+/// プロセスを起こすので UI スレッドからは呼ばない (デバイスのワーカーと example から呼ぶ)。
+pub fn query() -> HubResult<Vec<BtBattery>> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("/usr/sbin/system_profiler")
+            .args(["SPBluetoothDataType", "-json", "-detailLevel", "mini"])
+            .output()
+            .map_err(|e| HubError::Io(format!("system_profiler: {e}")))?;
+        if !out.status.success() {
+            return Err(HubError::Io(format!("system_profiler: {}", out.status)));
+        }
+        parse_system_profiler(&String::from_utf8_lossy(&out.stdout))
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err(HubError::Unsupported("Bluetooth の電池残量 (macOS のみ)"))
+}
+
 /// 接続中の一覧のうち、機種 `m` に当たる機器の電池。一覧に居なければ None (OS が接続を知らない)。
 /// 居るが残量の報告が無いときは `percent: None` (不明)。充電中かは OS が報告しないので常に false。
 pub fn battery_of(list: &[BtBattery], m: &BtModel) -> Option<Battery> {
@@ -63,6 +81,113 @@ pub fn battery_of(list: &[BtBattery], m: &BtModel) -> Option<Battery> {
             percent: b.percent,
             charging: false,
         })
+}
+
+// ------------------------------------------------------------------ 一覧とドライバ
+
+/// デバイス画面の先頭に出す案内 (`Capabilities::notice`)。
+const NOTICE: &str = "Bluetooth で接続中です。この接続では電池残量だけを表示します。\
+キーマップ・ライティング・マクロを変えるには、USB-C ケーブルでつないで有線モードにしてください。";
+
+/// HID の製品名 (列挙結果) から、一覧に出す Bluetooth 機種を拾う。1 台が複数のコレクション
+/// (キー入力・メディア・マウス…) で同じ名前を名乗るので、機種ごとに 1 件にまとめる。
+pub fn detect<'a>(products: impl IntoIterator<Item = &'a str>) -> Vec<&'static BtModel> {
+    let mut out: Vec<&'static BtModel> = vec![];
+    for m in products.into_iter().filter_map(registry::match_bt) {
+        if !out.iter().any(|o| o.model == m.model) {
+            out.push(m);
+        }
+    }
+    out
+}
+
+/// `bt:<model>`。機種ごとに 1 台 (同じ機種を 2 台つなぐことは想定しない)。
+pub fn device_id(m: &BtModel) -> DeviceId {
+    DeviceId(format!("bt:{}", m.model))
+}
+
+/// `bt:<model>` → 機種。
+pub fn model_of(id: &DeviceId) -> Option<&'static BtModel> {
+    let model = id.0.strip_prefix("bt:")?;
+    registry::BT_MODELS.iter().find(|m| m.model == model)
+}
+
+/// 一覧に出す名札。VID/PID は macOS の列挙どおり 0000:0000 (Bluetooth では取れない)。
+pub fn device_info(m: &BtModel, battery: Option<Battery>) -> DeviceInfo {
+    DeviceInfo {
+        id: device_id(m),
+        kind: m.kind,
+        name: m.name.into(),
+        vendor: m.vendor.into(),
+        model: m.model.into(),
+        vid: 0,
+        pid: 0,
+        transport: Transport::Bluetooth,
+        firmware: None,
+        dongle_firmware: None,
+        serial: None,
+        driver: DriverKind::BtBattery,
+        battery,
+        supported: true,
+        asleep: false,
+        board_id: None,
+    }
+}
+
+/// 電池だけを返すドライバ。HID は開かず、状態も持たない。
+pub struct BtDriver {
+    model: &'static BtModel,
+    info: DeviceInfo,
+}
+
+/// 開く = OS に 1 回問い合わせて、開いた直後から残量を出せるようにする。問い合わせが
+/// 失敗しても開く (残量は不明のまま。UI が 30 秒ごとに呼ぶ `battery()` で取り直す)。
+pub fn open(m: &'static BtModel) -> BtDriver {
+    let battery = query().ok().and_then(|list| battery_of(&list, m));
+    BtDriver::new(m, battery)
+}
+
+impl BtDriver {
+    pub fn new(model: &'static BtModel, battery: Option<Battery>) -> Self {
+        Self {
+            model,
+            info: device_info(model, battery),
+        }
+    }
+}
+
+impl DeviceDriver for BtDriver {
+    fn info(&self) -> DeviceInfo {
+        self.info.clone()
+    }
+
+    fn caps(&self) -> Capabilities {
+        Capabilities {
+            battery: true,
+            notice: Some(NOTICE.into()),
+            ..Capabilities::empty()
+        }
+    }
+
+    fn read(&self) -> HubResult<DeviceState> {
+        Ok(DeviceState {
+            profile: ProfileState::default(),
+            settings: Default::default(),
+            mouse: None,
+            keyboard: None,
+            lighting: Default::default(),
+            peq: None,
+        })
+    }
+
+    fn apply(&self, _change: &Change) -> HubResult<()> {
+        Err(HubError::Unsupported("Bluetooth 接続中の設定変更"))
+    }
+
+    /// OS が接続を知らなければ Disconnected (UI は前の値を残す)。
+    fn battery(&self) -> HubResult<Battery> {
+        battery_of(&query()?, self.model).ok_or(HubError::Disconnected)
+    }
 }
 
 #[cfg(test)]
@@ -75,6 +200,59 @@ mod tests {
 
     fn air60() -> &'static BtModel {
         registry::match_bt("NuPhy Air60 V2 Bluetooth").expect("BT_MODELS の NuPhy")
+    }
+
+    #[test]
+    fn one_entry_per_keyboard_across_its_hid_collections() {
+        // Bluetooth 接続の Air60 V2 は 5 つのコレクションで同じ名前を名乗る (実機列挙)。
+        let name = "NuPhy Air60 V2 Bluetooth \u{3000} ";
+        let found = detect([
+            name,
+            name,
+            name,
+            name,
+            name,
+            "NuPhy Air60 V2",
+            "Example Mouse",
+        ]);
+        assert_eq!(found.len(), 1);
+        let info = device_info(found[0], None);
+        assert_eq!(info.id.0, "bt:nuphy-air60-v2-bt");
+        assert_eq!(info.name, "NuPhy Air60 V2");
+        assert_eq!(info.kind, DeviceKind::Keyboard);
+        assert_eq!(info.transport, Transport::Bluetooth);
+        assert_eq!(info.driver, DriverKind::BtBattery);
+        assert!(info.supported);
+        // driver() は ID から同じ機種を引く。HID の ID は対象外。
+        assert_eq!(model_of(&info.id).map(|m| m.model), Some(found[0].model));
+        assert!(model_of(&DeviceId("hid:19f5:3255:x".into())).is_none());
+    }
+
+    #[test]
+    fn driver_declares_only_the_battery_and_the_wired_mode_notice() {
+        let full = Battery {
+            percent: Some(100),
+            charging: false,
+        };
+        let d = BtDriver::new(air60(), Some(full));
+        let caps = d.caps();
+        assert!(caps.notice.as_deref().is_some_and(|n| n.contains("USB-C")));
+        // 設定できるものは何も宣言しない (UI は「一般」タブだけを出す)。
+        assert_eq!(
+            caps,
+            Capabilities {
+                battery: true,
+                notice: caps.notice.clone(),
+                ..Capabilities::empty()
+            }
+        );
+        assert_eq!(d.info().battery, Some(full));
+        let st = d.read().unwrap();
+        assert!(st.settings.is_empty() && st.keyboard.is_none() && st.lighting.is_empty());
+        assert!(matches!(
+            d.apply(&Change::Profile(0)),
+            Err(HubError::Unsupported(_))
+        ));
     }
 
     #[test]
