@@ -78,6 +78,9 @@ pub enum DriverKind {
     /// Logicool G600 の独自 feature report (HID++ ではない。FF80:80 の 0xF0 = 現在の
     /// プロファイル/DPI、0xF3–0xF5 = プロファイル 3 枚)。
     G600,
+    /// QMK VIA (raw HID FF60:61 の 32 B レポート。キーマップ・RGB Matrix・マクロ)。
+    /// 機種差 (配列・照明・独自キー) は devhub-hid の機種表で引く。
+    Via,
     /// 未割り当て (検出だけできる)。
     Unsupported,
 }

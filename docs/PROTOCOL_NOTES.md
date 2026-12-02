@@ -1362,3 +1362,151 @@ SET の直後に 0xF0 を SET するのは問題なかった。ドライバは�
 - **未検証**: 書き換えた後の実際の動作 (キー出力・DPI・LED の見た目は確認していない。保存バイトと 0xF0 だけ)、
   G HUB が後から上書きしないか、byte 6..11 / 18..31 の意味、0xF0 の bit 3 の意味。
 - 対象外: マクロ、G-shift 中の色を LED と別に設定すること、DPI シフト値をボタンごとに変えること、プロファイル名。
+
+---
+
+## 8. QMK VIA — NuPhy Air60 V2 (19f5:3255、有線 USB)
+
+Air60 V2 は QMK/VIA で出荷される。VIA (usevia.app) は Web 版だが、プロトコルは JS ではなく
+QMK と VIA の docs から整理した (出典は §8.7)。ドライバは `crates/devhub-hid/src/via/`
+(`DriverKind::Via`)。VIA 一般の処理と機種表を分けてあり、別の VIA キーボードは機種表
+(`via/models.rs`) と registry に 1 行ずつ足せば同じドライバで開く。**実機では未検証** (§8.6)。
+
+### 8.1 識別
+
+| 項目 | 値 | 出どころ |
+|---|---|---|
+| VID:PID | `19F5:3255` | NuPhy 公式 VIA 定義 `nuphy-air60-v2-via.json`、nuphy-src の `keyboard.json` |
+| 設定用 IF | usage page `FF60` / usage `61` (QMK raw HID の既定値) | docs.qmk.fm `features/rawhid` |
+| 接続 | 有線 USB だけ | nuphy.dev の FAQ (VIA は USB-C の有線モードで使う) |
+
+- Bluetooth では 0001 (06/02/01/80) と 000C のコレクションしか見えず、hidapi の VID:PID は `0000:0000`
+  (この Mac で `cargo run -p devhub-hid --example enum -- --all` を実行して確認)。VIA の IF が無いので
+  Bluetooth は検出しない。
+- コミュニティファームウェア (adi4086/qmk_firmware) は `19F5:3265` を名乗るが、独自キーやエフェクトの
+  並びが純正と違うので登録していない。goyamamoto/qmk-firmware の移植版は `3255` のまま新しい QMK
+  (プロトコル 13 の可能性がある) で動く。プロトコル 13 のキー番号は §8.3 のとおり扱えるが、エフェクト名と
+  独自キーの名前は純正の定義のままなので、ずれることがある。
+
+### 8.2 トランスポートとコマンド
+
+- レポートは 32 B 固定 (`RAW_EPSIZE`)、report ID なし。hidapi の write は先頭に 0 を足した 33 B、read は 32 B。
+- 応答は要求バッファをそのまま返し、値の部分だけを書き換えたもの。未対応のコマンドや値は先頭が `FF`
+  (`id_unhandled`) になり、残りは要求のまま返る。
+- 同じ IF を VIA (ブラウザ) が開いていると、その応答もこちらに届く。ドライバはコマンド id と宛先
+  (offset・層・行・列・チャネル) の一致で照合し、無関係な応答は読み捨てる (`via/link.rs`)。
+- どの要求も絶対位置の読み書きなので、500 ms 応答が無ければ 1 回だけ送り直す。
+
+ドライバが送るコマンドは次の表のものだけ。数値はすべてビッグエンディアン。
+
+| id | 名前 | 要求 | 応答で読むところ |
+|---|---|---|---|
+| `01` | get_protocol_version | `01` | `[1..3]` = 版 |
+| `02` | get_keyboard_value | `02 id` | `[2..6]` = u32。`04` = `VIA_FIRMWARE_VERSION`、`06` = QMK キーコード版 (プロトコル 13) |
+| `05` | dynamic_keymap_set_keycode | `05 層 行 列 hi lo` | 要求のまま |
+| `07` | custom_set_value | `07 ch id 値…` | 要求のまま (RAM のみ) |
+| `08` | custom_get_value | `08 ch id` | `[3..]` = 値 |
+| `09` | custom_save | `09 ch` | 要求のまま (EEPROM へ保存) |
+| `0C` | dynamic_keymap_macro_get_count | `0C` | `[1]` = スロット数 |
+| `0D` | dynamic_keymap_macro_get_buffer_size | `0D` | `[1..3]` = バッファ長 |
+| `0E` | dynamic_keymap_macro_get_buffer | `0E off_hi off_lo n` (n ≤ 28) | `[4..4+n]` |
+| `0F` | dynamic_keymap_macro_set_buffer | `0F off_hi off_lo n データ…` | 要求のまま |
+| `11` | dynamic_keymap_get_layer_count | `11` | `[1]` = 層数 |
+| `12` | dynamic_keymap_get_buffer | `12 off_hi off_lo n` (n ≤ 28) | `[4..4+n]` = 層 → 行 → 列の順に 2 B ずつ |
+
+送らないコマンド (定義もしない): `06` キーマップ初期化、`0A` EEPROM 初期化、`0B` ブートローダーへのジャンプ、
+`10` マクロ初期化、`13` キーマップ一括書き込み。テスト用の偽キーボード (`via/fake.rs`) はこれらを受けると panic する。
+
+### 8.3 キーコード (`via/keycode.rs`)
+
+QMK の 16 bit キーコードをそのまま catalog のコード (u32) にする。範囲は QMK の
+`data/constants/keycodes/keycodes_0.0.1.hjson` 以降で変わっていない。
+
+| 範囲 | 意味 | `KeyAction` |
+|---|---|---|
+| `0000` / `0001` | KC_NO / KC_TRNS | `None` / `Transparent` |
+| `0004`–`00FF` | 基本キー (`00A5`–`00DF` はメディア・システム・マウス) | `Code` |
+| `0100`–`1FFF` | 修飾 + 基本キー。bit 8–11 = Ctrl・Shift・Alt・GUI、bit 12 = 右手 | `Combo { mods: HID の修飾バイト, code }` |
+| `5200` / `5220` / `5260` / `5280` / `52C0` + 層 | TO / MO / TG / OSL / TT | `Code` |
+| `7700`–`771F` | 動的マクロ 0–31 | `Macro(n)` |
+| `7820`–`782A` | 旧 `RGB_*` (プロトコル 12。RGB Matrix もこの範囲で操作する) | `Code` |
+| `7840`–`784C` | `RM_*` (プロトコル 13、キーコード版 0.0.4 以降) | `Code` |
+| `7E00` + i | `QK_KB_i` = VIA 定義の `customKeycodes[i]` | `Code` |
+| その他 (修飾タップ・レイヤータップなど) | 解釈しない | `Code` (生の値) |
+
+- QMK の修飾フィールドは左右を混ぜられないので、左右混在の `Combo` は書き込みで弾く。
+  修飾ビットが 0 の `1000|kc` は `Code` のまま扱う。これで 0x0000–0xFFFF の全値が decode → encode で元に戻る (テスト済み)。
+- 辞書はプロトコル版で選ぶ。12 → 旧 `RGB_*`。13 → `RM_*` (キーボード値 `06` が読めて 0.0.4 以降のときだけ。
+  VIA の docs と同じ扱い)。それ以外の版は番号が違いうる (プロトコル 11 以前は MO が `5100`) ので、基本キーと
+  修飾つきキーだけを解釈し、**書き込みはすべて拒否する** (`HubError::NotImplemented`)。照明とマクロも出さない。
+- 純正の VIA 定義は `"keycodes": ["qmk_lighting"]` とカスタムメニューなので、プロトコル 12 では
+  旧 `RGB_*` を出す (VIA docs の lighting keycode cases)。純正の既定キーマップも `RGB_VAI` などを使う。
+
+### 8.4 RGB Matrix (チャネル 3)
+
+| id | 値 | 備考 |
+|---|---|---|
+| 1 | 明るさ 0–255 | 本体は `RGB_MATRIX_MAXIMUM_BRIGHTNESS` (Air60 V2 は 196) に縮めて持つので、読み戻しは ±1 ずれることがある |
+| 2 | エフェクト | 0 = 消灯 (rgb_matrix を無効にする)、1 以降 = ファームで有効にしたエフェクトの番号 |
+| 3 | 速度 0–255 | |
+| 4 | 色 2 B | 色相・彩度 (各 0–255)。明度は id 1 |
+
+- `07` は RAM に入れるだけで、`09 03` で EEPROM に保存する。ドライバは今の値を読み、変わった値だけを送ってから 1 回保存する。
+- UI の ON/OFF はエフェクト 0 に対応させる (`switchable`)。VIA は消灯中のエフェクト番号を返さないので、
+  ドライバは最後に見た点灯中のエフェクトを覚えておき、消灯中もそれを `effect` として返す。
+- UI の色 (RGB) ⇔ 色相・彩度は HSV (明度最大) で変換する。読み戻した色をそのまま送り返したときは
+  本体の色相・彩度を変えない (丸めで色がずれていかない)。
+
+### 8.5 動的マクロ (`via/macros.rs`)
+
+- バッファは全スロット共通の 1 本。スロット n の中身は n 個目の `00` の後から次の `00` まで。
+- 中身は QMK の send_string 形式: `01 01 kc` タップ、`01 02 kc` 押す、`01 03 kc` 離す (kc = 8 bit の基本キーコード)、
+  `01 04 "数字" 7C` 待ち (ms)。それ以外の印字可能 ASCII は US 配列でその文字を打つ (VIA の編集画面で入れた文字列)。
+- ファームは最終バイトが 0 でない間、マクロを再生しない (書き込み途中の印)。ドライバは 1 スロットの変更を
+  「バッファ全体を読む → そのスロットだけ差し替える → 最終バイトを `FF` → 変わった 28 B だけ書く → 最終バイトを `00`」
+  の順で書く。ほかのスロットの中身はバイト単位でそのまま残る。
+- 先頭の待ちや未知のバイトを含むスロットは、表せる部分だけ読み、名前に「(一部未対応)」を付ける。
+- マウス操作・0x100 以上のキー・9999 ms を超える待ちは書けない。実行モードは「1 回実行」だけ。
+
+### 8.6 Air60 V2 の機種表と検証範囲
+
+- 配列: 64 キー、マトリクス 6×17。KLE は公式 VIA 定義のまま (Esc = 0,0、右下の Del = 2,14、Space = 5,6 の 6.25u)。
+- 層: 8 (nuphy-src `keyboard.json` の `dynamic_keymap.layer_count`。実際の値はコマンド `11` で読む)。
+  既定キーマップの役割を層の名前に添える: L0 Mac、L1 Mac Fn、L2 Mac Fn+Shift、L3 Win、L4 Win Fn、L5 Win Fn+Shift、
+  L6 サイドライト (Fn+M)。L7 は既定キーマップで使われていない。
+- エフェクト: 公式定義の 41 個 (0 = All Off ... 40 = Solid MultiSplash) を日本語名にした。番号は定義の並びのまま。
+- 独自キー: 公式定義の 24 個のうち 23 個を「NuPhy」グループに出す。0 番 `RF DFU` (無線モジュールを更新モードにするキー) は
+  割り当て候補に出さない。キーマップにあれば `0x7E00` と表示される。
+- 電池: VIA の定義に電池の値が無いので `battery: false`。サイドライトはキー (独自キー) でしか操作できない。
+- `Change::KeyMapReset` は未対応 (VIA の初期化は全層まとめての `06` しかなく、送らない)。
+
+検証の状態 (2026-12-01):
+
+- 単体テスト: コーデック (全キーコードの往復、マクロの往復)、偽キーボードに対するドライバ
+  (read が本体の値を返す、キー・照明・マクロの apply が本体に届いて読み戻せる、範囲外の書き込みは送らない、
+  未知のプロトコルは読み取りだけ)。合成フィクスチャ `crates/devhub-hid/fixtures/nuphy-air60-v2/` (実機の記録ではない)。
+- 実機 (2026-12-01、macOS、有線 USB、bcdDevice 1.1.5): `viaread` が VIA プロトコル 12・8 層・64 キー・
+  マクロ 16 スロット (1 本最大 799 イベント) を返し、L0 Mac / L3 Win のキーマップは刻印どおり、Fn は L0 = MO1・L3 = MO4。
+  照明は effect=3・明るさ 114・速度 179。`viae2e` の `--write-key` (L7 Esc → F13 → 透過)、`--write-lighting`
+  (速度 179 → 163 → 179、`09` で保存)、`--write-macro` (スロット 1 に F13 タップ → 空) はすべて PASS。
+  3 本の後の `viaread` は書き込み前の出力と 1 バイトも違わなかった。
+- 実機で未確認: `09` (custom_save) で保存した照明が電源を入れ直しても残るか、エフェクト番号と実際の光り方の対応
+  (effect=3 の 1 点だけ)、プロトコル 13 の経路、Windows での動作。
+- 実機での確認手順 (USB-C の有線モードで挿し、VIA を閉じてから):
+  1. `cargo run -p devhub-hid --example viaread` — 読み取りだけ。プロトコル版・層・キーマップ・照明・マクロを表示する。
+  2. `cargo run -p devhub-hid --example viae2e -- --write-key` — L7 の Esc 位置を F13 にして読み戻し、元に戻して読み戻す。
+  3. 2 が通ったら `--write-lighting` (速度を 16 変えて戻す)、`--write-macro` (空きスロットに書いて空に戻す)。
+
+### 8.7 出典
+
+- QMK docs: [Raw HID](https://docs.qmk.fm/features/rawhid) (FF60/61・32 B)。
+- VIA docs (caniusevia.com): [Specification](https://www.caniusevia.com/docs/specification) (customKeycodes = `QK_KB` + 位置)、
+  [VIA Version 3 Changes](https://caniusevia.com/docs/v3_changes) (カスタム値のチャネルと id、キーボード値 04)、
+  [Changes Since VIA Version 3](https://caniusevia.com/docs/post_v3_changes) (プロトコル 13・キーボード値 06・lighting keycode cases)、
+  [Configuring QMK](https://caniusevia.com/docs/configuring_qmk)。
+- QMK のキーコード仕様 `data/constants/keycodes/keycodes_0.0.*.hjson` と、VIA の要求・応答の形 (`quantum/via.h` の
+  コマンド表、send_string の `SS_*` 定数、マクロ最終バイトの扱い) は qmk/qmk_firmware (GPL-2.0) を読んで事実だけを
+  整理した。コードは写していない。
+- NuPhy 公式 VIA 定義: nuphy.com「JSON files for NuPhy keyboards」の Air60 V2 (`nuphy-air60-v2-via.json`、2023-11-29)。
+- NuPhy の QMK ソース: [nuphy-src/qmk_firmware](https://github.com/nuphy-src/qmk_firmware) の `nuphy-keyboards` ブランチ
+  `keyboards/nuphy/air60_v2/ansi` (VID/PID、層数 8、`VIA_PROTOCOL_VERSION 0x000C`、既定キーマップの層の役割)。

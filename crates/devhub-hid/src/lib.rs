@@ -32,6 +32,9 @@ mod mousefit8;
 /// 生 HID チャネル。診断 example (axraw 等) が直接フレームを投げるために公開。
 #[doc(hidden)]
 pub mod transport;
+/// QMK VIA ドライバ。診断 example (viaread / viae2e) からも使うので公開。
+#[doc(hidden)]
+pub mod via;
 mod walkplay;
 mod xsyd;
 
@@ -59,6 +62,7 @@ fn driver_ready(kind: DriverKind) -> bool {
         DriverKind::Lamzu => true,
         DriverKind::Hidpp => true,
         DriverKind::G600 => true,
+        DriverKind::Via => true,
         DriverKind::Unsupported => false,
     }
 }
@@ -298,6 +302,8 @@ impl RealHub {
                 Arc::new(hidpp::open(dev, info, events, self.detected.clone())?)
             }
             DriverKind::G600 => Arc::new(g600::open(dev, info)),
+            // 機種差 (配列・照明・独自キー) は registry の model で via の機種表から引く。
+            DriverKind::Via => Arc::new(via::open(dev, info)?),
             DriverKind::Unsupported => {
                 return Err(HubError::NotImplemented("このデバイスのドライバ"))
             }
@@ -332,4 +338,27 @@ fn fxhash(b: &[u8]) -> u32 {
         h = h.wrapping_mul(0x01000193);
     }
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// scan と同じ判定 (registry 照合 → driver_ready) で、Air60 V2 の VIA IF が
+    /// 対応済みの Via ドライバに振られ、機種表の 64 キー配列で開くこと。
+    #[test]
+    fn air60_v2_via_interface_is_a_supported_via_keyboard() {
+        let spec = registry::match_device(0x19F5, 0x3255, 0xFF60, 0x61).expect("FF60:61");
+        assert_eq!(spec.driver, DriverKind::Via);
+        assert!(driver_ready(spec.driver), "scan の supported");
+        let model = via::models::find(spec.model).expect("via の機種表");
+        assert_eq!(model.layout().len(), 64);
+        // driver() は VID/PID で同じ行を引く。
+        assert_eq!(
+            known_spec(0x19F5, 0x3255).map(|k| k.model),
+            Some(spec.model)
+        );
+        // キー入力そのもののコレクションは開かない。
+        assert!(registry::match_device(0x19F5, 0x3255, 0x0001, 0x06).is_none());
+    }
 }
