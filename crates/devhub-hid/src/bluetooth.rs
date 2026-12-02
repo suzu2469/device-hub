@@ -1,23 +1,32 @@
 //! Bluetooth 接続で設定用 IF を出さない機種 (`DriverKind::BtBattery`)。
 //!
-//! 設定はできないので、OS が知っている電池残量だけを返す。macOS では
-//! `system_profiler SPBluetoothDataType -json` の `device_connected` に
-//! `device_batteryLevelMain` (`"100%"`) が載る (IORegistry には載らない — 実機で確認)。
-//! 接続中でも残量の行が無いことがあるので、そのときは「不明」として扱い、デバイスは一覧に残す。
-//! 機種は registry の `BT_MODELS` で製品名から引く。
+//! 設定はできないので、OS が知っている電池残量だけを返す (macOS のみ)。出どころは 2 つ:
+//!
+//! 1. OS の電源一覧 (IOKit IOPowerSources。`pmset -g accps` と同じ一覧)。プロセス内で数 ms。
+//!    Bluetooth LE の電池サービスの値がここに載る。
+//! 2. `system_profiler SPBluetoothDataType -json` の `device_connected` の
+//!    `device_batteryLevelMain` (`"100%"`)。1 に残量が無いときだけ聞く (プロセスを起こすため)。
+//!    実機 (Air60 V2) では接続中でもこの行が無い時間が長かった (1 には残量があった)。
+//!
+//! どちらにも残量が無ければ「不明」として扱い、デバイスは一覧に残す。IORegistry の HID 機器には
+//! 電池の値が載らない (実機で確認)。機種は registry の `BT_MODELS` で製品名から引く。
 
 use devhub_core::backend::*;
 use devhub_core::model::*;
 use devhub_core::registry::{self, BtModel};
 
-/// system_profiler が報告する、接続中の Bluetooth 機器 1 台分。
+/// OS が報告する、接続中の Bluetooth 機器 1 台分の電池。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BtBattery {
     /// 機器名 (OS の表示のまま。前後の空白も落とさない)。
     pub name: String,
     /// 0..=100。報告が無ければ None。
     pub percent: Option<u8>,
+    /// 充電中 (system_profiler は報告しないので常に false)。
+    pub charging: bool,
 }
+
+// ------------------------------------------------------------------ system_profiler
 
 /// `system_profiler SPBluetoothDataType -json` の出力から、接続中の機器だけを取り出す。
 pub fn parse_system_profiler(json: &str) -> HubResult<Vec<BtBattery>> {
@@ -41,6 +50,7 @@ pub fn parse_system_profiler(json: &str) -> HubResult<Vec<BtBattery>> {
                 out.push(BtBattery {
                     name: name.clone(),
                     percent,
+                    charging: false,
                 });
             }
         }
@@ -54,9 +64,9 @@ fn parse_percent(s: &str) -> Option<u8> {
     (n <= 100).then_some(n)
 }
 
-/// OS に接続中の Bluetooth 機器と電池を問い合わせる (macOS: system_profiler、実測 0.13 秒)。
+/// system_profiler に接続中の Bluetooth 機器を聞く (実測 0.13 秒)。
 /// プロセスを起こすので UI スレッドからは呼ばない (デバイスのワーカーと example から呼ぶ)。
-pub fn query() -> HubResult<Vec<BtBattery>> {
+pub fn system_profiler() -> HubResult<Vec<BtBattery>> {
     #[cfg(target_os = "macos")]
     {
         let out = std::process::Command::new("/usr/sbin/system_profiler")
@@ -72,15 +82,175 @@ pub fn query() -> HubResult<Vec<BtBattery>> {
     Err(HubError::Unsupported("Bluetooth の電池残量 (macOS のみ)"))
 }
 
-/// 接続中の一覧のうち、機種 `m` に当たる機器の電池。一覧に居なければ None (OS が接続を知らない)。
-/// 居るが残量の報告が無いときは `percent: None` (不明)。充電中かは OS が報告しないので常に false。
+// ------------------------------------------------------------------ IOPowerSources
+
+/// IOPowerSources の 1 件 (説明の辞書から必要な値だけを Rust の型にしたもの)。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PowerSource {
+    /// `Name`。
+    pub name: String,
+    /// `Current Capacity` / `Max Capacity` (アクセサリは % そのもので、Max は 100)。
+    pub current: Option<i64>,
+    pub max: Option<i64>,
+    /// `Is Charging`。
+    pub is_charging: Option<bool>,
+    /// `Power Source State` (`"Battery Power"` / `"AC Power"`)。
+    pub state: Option<String>,
+}
+
+impl PowerSource {
+    pub fn to_battery(&self) -> BtBattery {
+        let percent = match (self.current, self.max) {
+            (Some(c), Some(m)) if c >= 0 && m > 0 => u8::try_from((c * 100 + m / 2) / m).ok(),
+            (Some(c), None) => u8::try_from(c).ok(),
+            _ => None,
+        }
+        .filter(|p| *p <= 100);
+        // 充電中の印が無い版では、外部電源につながっていることで代える。
+        let charging = self
+            .is_charging
+            .unwrap_or(self.state.as_deref() == Some("AC Power"));
+        BtBattery {
+            name: self.name.clone(),
+            percent,
+            charging,
+        }
+    }
+}
+
+/// OS の電源一覧のうちアクセサリ (Bluetooth の機器など)。取れなければ空。macOS 以外も空。
+pub fn power_sources() -> Vec<BtBattery> {
+    #[cfg(target_os = "macos")]
+    {
+        iops::accessories()
+            .iter()
+            .map(PowerSource::to_battery)
+            .collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    vec![]
+}
+
+#[cfg(target_os = "macos")]
+mod iops {
+    use super::PowerSource;
+    use core_foundation::array::{CFArray, CFArrayRef};
+    use core_foundation::base::{CFType, CFTypeRef, TCFType};
+    use core_foundation::boolean::CFBoolean;
+    use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::CFString;
+    use std::ffi::{c_char, c_void};
+
+    #[link(name = "IOKit", kind = "framework")]
+    extern "C" {
+        fn IOPSCopyPowerSourcesList(blob: CFTypeRef) -> CFArrayRef;
+        fn IOPSGetPowerSourceDescription(blob: CFTypeRef, ps: CFTypeRef) -> CFDictionaryRef;
+    }
+
+    extern "C" {
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+
+    /// dlfcn.h の `RTLD_DEFAULT` (macOS では -2)。
+    const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+    /// `IOPSCopyPowerSourcesByType` の種別。公開ヘッダに無いので実機で確かめた値:
+    /// 0 = 全部、1 = 内蔵電池、2 = UPS、3 = 内蔵 + UPS、4 = アクセサリ。
+    const SOURCE_ACCESSORIES: i32 = 4;
+
+    type CopyByType = unsafe extern "C" fn(i32) -> CFTypeRef;
+
+    /// 公開 API (`IOPSCopyPowerSourcesInfo`) は内蔵電池と UPS しか返さないので、`pmset -g accps` と同じ
+    /// 非公開の `IOPSCopyPowerSourcesByType` を実行時に名前で引く (リンク時に要求すると、将来の macOS で
+    /// 消えたときにアプリ全体が起動しなくなる)。見つからなければ空を返す。
+    pub fn accessories() -> Vec<PowerSource> {
+        // SAFETY: dlsym は NUL 終端の名前を読むだけ。
+        let sym = unsafe { dlsym(RTLD_DEFAULT, c"IOPSCopyPowerSourcesByType".as_ptr()) };
+        if sym.is_null() {
+            return vec![];
+        }
+        // SAFETY: IOKit の宣言 `CFTypeRef IOPSCopyPowerSourcesByType(int)` と同じ形。
+        let copy_by_type = unsafe { std::mem::transmute::<*mut c_void, CopyByType>(sym) };
+        // SAFETY: 戻り値は Copy 規則 (こちらが解放する)。null は弾く。
+        let blob = unsafe { copy_by_type(SOURCE_ACCESSORIES) };
+        if blob.is_null() {
+            return vec![];
+        }
+        let blob = unsafe { CFType::wrap_under_create_rule(blob) };
+        // SAFETY: blob は生きている。一覧は Copy 規則。
+        let list = unsafe { IOPSCopyPowerSourcesList(blob.as_CFTypeRef()) };
+        if list.is_null() {
+            return vec![];
+        }
+        let list: CFArray<CFType> = unsafe { CFArray::wrap_under_create_rule(list) };
+        list.iter()
+            .filter_map(|ps| {
+                // SAFETY: 説明の辞書は Get 規則 (blob が持っている。解放しない)。
+                let d = unsafe {
+                    IOPSGetPowerSourceDescription(blob.as_CFTypeRef(), ps.as_CFTypeRef())
+                };
+                if d.is_null() {
+                    return None;
+                }
+                let d: CFDictionary<CFString, CFType> =
+                    unsafe { CFDictionary::wrap_under_get_rule(d) };
+                let get =
+                    |k: &'static str| d.find(CFString::from_static_string(k)).map(|v| v.clone());
+                let num = |k| {
+                    get(k)
+                        .and_then(|v| v.downcast::<CFNumber>())
+                        .and_then(|n| n.to_i64())
+                };
+                let text = |k| {
+                    get(k)
+                        .and_then(|v| v.downcast::<CFString>())
+                        .map(|s| s.to_string())
+                };
+                Some(PowerSource {
+                    name: text("Name")?,
+                    current: num("Current Capacity"),
+                    max: num("Max Capacity"),
+                    is_charging: get("Is Charging")
+                        .and_then(|v| v.downcast::<CFBoolean>())
+                        .map(bool::from),
+                    state: text("Power Source State"),
+                })
+            })
+            .collect()
+    }
+}
+
+// ------------------------------------------------------------------ 照合
+
+/// 一覧のうち、機種 `m` に当たる機器の電池。一覧に居なければ None (OS が接続を知らない)。
+/// 居るが残量の報告が無いときは `percent: None` (不明)。
 pub fn battery_of(list: &[BtBattery], m: &BtModel) -> Option<Battery> {
     list.iter()
         .find(|b| registry::match_bt(&b.name).is_some_and(|x| x.model == m.model))
         .map(|b| Battery {
             percent: b.percent,
-            charging: false,
+            charging: b.charging,
         })
+}
+
+/// 残量が分かるほうを採る。`first` に残量があれば `second` は呼ばない (プロセスを起こさない)。
+/// どちらにも残量が無ければ、居るほうの「不明」を返す。
+pub fn prefer_known(
+    first: Option<Battery>,
+    second: impl FnOnce() -> Option<Battery>,
+) -> Option<Battery> {
+    if first.is_some_and(|b| b.percent.is_some()) {
+        return first;
+    }
+    let second = second();
+    second.filter(|b| b.percent.is_some()).or(first).or(second)
+}
+
+/// 機種 `m` の電池を OS から読む (IOPowerSources → 残量が無ければ system_profiler)。
+pub fn read_battery(m: &BtModel) -> Option<Battery> {
+    prefer_known(battery_of(&power_sources(), m), || {
+        system_profiler().ok().and_then(|l| battery_of(&l, m))
+    })
 }
 
 // ------------------------------------------------------------------ 一覧とドライバ
@@ -143,8 +313,7 @@ pub struct BtDriver {
 /// 開く = OS に 1 回問い合わせて、開いた直後から残量を出せるようにする。問い合わせが
 /// 失敗しても開く (残量は不明のまま。UI が 30 秒ごとに呼ぶ `battery()` で取り直す)。
 pub fn open(m: &'static BtModel) -> BtDriver {
-    let battery = query().ok().and_then(|list| battery_of(&list, m));
-    BtDriver::new(m, battery)
+    BtDriver::new(m, read_battery(m))
 }
 
 impl BtDriver {
@@ -186,7 +355,7 @@ impl DeviceDriver for BtDriver {
 
     /// OS が接続を知らなければ Disconnected (UI は前の値を残す)。
     fn battery(&self) -> HubResult<Battery> {
-        battery_of(&query()?, self.model).ok_or(HubError::Disconnected)
+        read_battery(self.model).ok_or(HubError::Disconnected)
     }
 }
 
@@ -253,6 +422,74 @@ mod tests {
             d.apply(&Change::Profile(0)),
             Err(HubError::Unsupported(_))
         ));
+    }
+
+    #[test]
+    fn os_power_source_gives_level_and_charging() {
+        // pmset -g accps / IOPowerSources で実機が返した形 (Air60 V2、Bluetooth LE)。
+        let ps = PowerSource {
+            name: "NuPhy Air60 V2 Bluetooth \u{3000} ".into(),
+            current: Some(66),
+            max: Some(100),
+            is_charging: None,
+            state: Some("Battery Power".into()),
+        };
+        assert_eq!(
+            battery_of(&[ps.to_battery()], air60()),
+            Some(Battery {
+                percent: Some(66),
+                charging: false
+            })
+        );
+        // 外部電源 (充電中の印が無い版) → 充電中として出す。印があればそちらを信じる。
+        let ac = PowerSource {
+            state: Some("AC Power".into()),
+            ..ps.clone()
+        };
+        assert!(ac.to_battery().charging);
+        let full = PowerSource {
+            is_charging: Some(false),
+            ..ac.clone()
+        };
+        assert!(!full.to_battery().charging);
+        // 残量が無い・壊れている → 不明 (機器は残る)。
+        let unknown = PowerSource {
+            current: None,
+            ..ps.clone()
+        };
+        assert_eq!(unknown.to_battery().percent, None);
+        let odd = PowerSource {
+            current: Some(-66),
+            ..ps.clone()
+        };
+        assert_eq!(odd.to_battery().percent, None);
+        // Max が 100 以外でも % にする。
+        let scaled = PowerSource {
+            current: Some(3),
+            max: Some(4),
+            ..ps
+        };
+        assert_eq!(scaled.to_battery().percent, Some(75));
+    }
+
+    #[test]
+    fn a_known_level_wins_and_skips_the_slow_source() {
+        let at = |p: Option<u8>| {
+            Some(Battery {
+                percent: p,
+                charging: false,
+            })
+        };
+        // 速い出どころに残量があれば、遅いほう (system_profiler) は呼ばない。
+        let got = prefer_known(at(Some(66)), || panic!("呼ばない"));
+        assert_eq!(got, at(Some(66)));
+        // 速いほうが不明 → 遅いほうの残量。
+        assert_eq!(prefer_known(at(None), || at(Some(100))), at(Some(100)));
+        assert_eq!(prefer_known(None, || at(Some(100))), at(Some(100)));
+        // どちらも不明なら「不明」、どちらにも居なければ None。
+        assert_eq!(prefer_known(at(None), || None), at(None));
+        assert_eq!(prefer_known(None, || at(None)), at(None));
+        assert_eq!(prefer_known(None, || None), None);
     }
 
     #[test]
