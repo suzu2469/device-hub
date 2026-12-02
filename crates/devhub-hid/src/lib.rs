@@ -63,6 +63,7 @@ fn driver_ready(kind: DriverKind) -> bool {
         DriverKind::Hidpp => true,
         DriverKind::G600 => true,
         DriverKind::Via => true,
+        DriverKind::BtBattery => true,
         DriverKind::Unsupported => false,
     }
 }
@@ -304,7 +305,8 @@ impl RealHub {
             DriverKind::G600 => Arc::new(g600::open(dev, info)),
             // 機種差 (配列・照明・独自キー) は registry の model で via の機種表から引く。
             DriverKind::Via => Arc::new(via::open(dev, info)?),
-            DriverKind::Unsupported => {
+            // Bluetooth の電池専用機は HID を開かない (registry の KNOWN には載らない)。
+            DriverKind::Unsupported | DriverKind::BtBattery => {
                 return Err(HubError::NotImplemented("このデバイスのドライバ"))
             }
         };

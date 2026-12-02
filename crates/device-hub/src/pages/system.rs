@@ -59,6 +59,7 @@ impl Shell {
                         DriverKind::Hidpp => "Logicool HID++ 2.0".into(),
                         DriverKind::G600 => "Logicool G600 (独自プロトコル)".into(),
                         DriverKind::Via => "QMK VIA".into(),
+                        DriverKind::BtBattery => "Bluetooth (電池残量のみ)".into(),
                         DriverKind::Unsupported => "未対応".into(),
                     },
                 ))

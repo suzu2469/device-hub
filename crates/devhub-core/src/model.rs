@@ -81,6 +81,9 @@ pub enum DriverKind {
     /// QMK VIA (raw HID FF60:61 の 32 B レポート。キーマップ・RGB Matrix・マクロ)。
     /// 機種差 (配列・照明・独自キー) は devhub-hid の機種表で引く。
     Via,
+    /// Bluetooth で設定用 IF を出さない機種。電池残量だけを OS から読む (macOS の system_profiler)。
+    /// 機種は registry の `BT_MODELS` で製品名から引く。
+    BtBattery,
     /// 未割り当て (検出だけできる)。
     Unsupported,
 }

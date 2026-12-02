@@ -564,6 +564,41 @@ pub fn match_device(
     })
 }
 
+// ------------------------------------------------------------------ Bluetooth (電池だけ)
+
+/// Bluetooth では設定用の IF を出さない機種 (`DriverKind::BtBattery`)。電池残量だけを表示する。
+/// macOS の HID 列挙は Bluetooth 機器の VID/PID を 0000:0000 で返すので、製品名で照合する。
+#[derive(Clone, Copy, Debug)]
+pub struct BtModel {
+    /// 製品名 (前後の空白・全角空白を除いたもの) の先頭。
+    pub name_prefix: &'static str,
+    pub vendor: &'static str,
+    /// 機種識別子。有線の行とは別にする (プリセットは model ごとに保存されるため)。
+    pub model: &'static str,
+    /// 表示名。
+    pub name: &'static str,
+    pub kind: DeviceKind,
+}
+
+/// Bluetooth の対応表。
+pub const BT_MODELS: &[BtModel] = &[
+    // NuPhy Air60 V2 — Bluetooth の製品名は "NuPhy Air60 V2 Bluetooth" の後に空白・全角空白 (U+3000)・空白が付く
+    // (macOS の hidapi 列挙と system_profiler で確認)。VIA の IF (FF60) は出ないので設定はできない。
+    BtModel {
+        name_prefix: "NuPhy Air60 V2 Bluetooth",
+        vendor: "NuPhy",
+        model: "nuphy-air60-v2-bt",
+        name: "NuPhy Air60 V2",
+        kind: DeviceKind::Keyboard,
+    },
+];
+
+/// 製品名 (HID の product string / system_profiler の機器名) に合う Bluetooth 機種。
+pub fn match_bt(product: &str) -> Option<&'static BtModel> {
+    let name = product.trim();
+    BT_MODELS.iter().find(|m| name.starts_with(m.name_prefix))
+}
+
 // ------------------------------------------------------------------ レイアウト
 
 /// su66max の物理レイアウト (実機マトリクスから導出: 15col×5row + 分割スペース)。
@@ -708,5 +743,22 @@ mod tests {
         // キー入力 (0001:06)・メディア (000C:01) のコレクションは開かない。
         assert!(match_device(0x19F5, 0x3255, 0x0001, 0x06).is_none());
         assert!(match_device(0x19F5, 0x3255, 0x000C, 0x01).is_none());
+    }
+
+    #[test]
+    fn air60_v2_bluetooth_name_matches_despite_the_trailing_ideographic_space() {
+        // 実機の製品名そのまま (空白 + U+3000 + 空白で終わる)。
+        let m = match_bt("NuPhy Air60 V2 Bluetooth \u{3000} ").expect("Bluetooth 名");
+        assert_eq!(m.name, "NuPhy Air60 V2");
+        assert_eq!(m.kind, DeviceKind::Keyboard);
+        // 有線の機種とプリセットを分ける。
+        assert_ne!(
+            Some(m.model),
+            match_device(0x19F5, 0x3255, 0xFF60, 0x61).map(|k| k.model)
+        );
+        // 有線の製品名や別の機器は対象外。
+        assert!(match_bt("NuPhy Air60 V2").is_none());
+        assert!(match_bt("HHKB-Hybrid_1").is_none());
+        assert!(match_bt("").is_none());
     }
 }
