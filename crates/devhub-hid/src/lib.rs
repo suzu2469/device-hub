@@ -20,6 +20,9 @@ use std::sync::{Arc, Mutex};
 /// ATK 系ドライバ。診断 example (atkread) からも使うので公開。
 #[doc(hidden)]
 pub mod atk;
+/// Bluetooth の電池専用機 (macOS の system_profiler)。診断 example (btbattery) からも使うので公開。
+#[doc(hidden)]
+pub mod bluetooth;
 /// Logicool G600 ドライバ (独自 feature report)。
 mod g600;
 /// Logicool HID++ 2.0 ドライバ。
