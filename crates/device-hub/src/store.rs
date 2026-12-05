@@ -720,25 +720,35 @@ impl Hub {
                 None
             }
             Msg::State { id, gen, state } => {
-                if let Some(s) = self.sessions.get_mut(&id) {
-                    // この読み込みの発行より後に投入した未確定の変更を重ねる — 古い
-                    // 読み出しで楽観的な変更を巻き戻さない (それらはまだ実行中)。
-                    // `gen` は応答側が持つ世代なので、後続の読み込み発行より
-                    // 先に届いた遅延応答でも正しく重ねられる。
-                    let mut st = *state;
-                    for (seq, c) in &s.pending_changes {
-                        if *seq > gen {
-                            apply_local(&mut st, c);
-                        }
-                    }
-                    s.state = Some(st);
-                    s.status = Status::Ready;
-                    if s.read_notify {
-                        s.read_notify = false;
-                        return Some((format!("{} の設定を読み込みました", s.info.name), false));
+                let s = self.sessions.get_mut(&id)?;
+                // この読み込みの発行より後に投入した未確定の変更を重ねる — 古い
+                // 読み出しで楽観的な変更を巻き戻さない (それらはまだ実行中)。
+                // `gen` は応答側が持つ世代なので、後続の読み込み発行より
+                // 先に届いた遅延応答でも正しく重ねられる。
+                let mut st = *state;
+                for (seq, c) in &s.pending_changes {
+                    if *seq > gen {
+                        apply_local(&mut st, c);
                     }
                 }
-                None
+                // 接続 (セッション作成) 後の最初の読み込みだけで判定する。
+                let fix = if s.state.is_none() {
+                    onboard_mode::orphan_host_fix(&st, crate::procmon::host_app_running)
+                } else {
+                    None
+                };
+                s.state = Some(st);
+                s.status = Status::Ready;
+                let name = s.info.name.clone();
+                let notify = std::mem::take(&mut s.read_notify);
+                if let Some(c) = fix {
+                    self.apply(&id, c);
+                    return Some((
+                        format!("{name} をオンボードモードに戻しました (G HUB が起動していないため)"),
+                        false,
+                    ));
+                }
+                notify.then(|| (format!("{name} の設定を読み込みました"), false))
             }
             Msg::ReadFailed { id, err } => {
                 if let Some(s) = self.sessions.get_mut(&id) {

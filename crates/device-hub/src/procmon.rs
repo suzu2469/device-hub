@@ -90,6 +90,45 @@ pub fn foreground_app() -> Option<String> {
     None
 }
 
+/// マウスをホストモードにして、ボタンを自分で処理するベンダーソフトの exe 名 (小文字)。
+/// G HUB の本体とデバイス制御部、旧 LGS。常駐の更新サービス (lghub_updater) は数えない。
+const HOST_APPS: &[&str] = &["lghub.exe", "lghub_agent.exe", "lcore.exe"];
+
+/// ホストモードの持ち主 (`HOST_APPS`) が動いているか。プロセス一覧を取れないときは
+/// 動いているものとして扱う (分からないまま G HUB からモードを奪わない)。
+#[cfg(windows)]
+pub fn host_app_running() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return true;
+        };
+        let mut e = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut found = false;
+        let mut more = Process32FirstW(snap, &mut e).is_ok();
+        while more && !found {
+            let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            let exe = String::from_utf16_lossy(&e.szExeFile[..n]).to_lowercase();
+            found = HOST_APPS.contains(&exe.as_str());
+            more = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+        found
+    }
+}
+
+#[cfg(not(windows))]
+pub fn host_app_running() -> bool {
+    false
+}
+
 /// 可視ウィンドウを持つプロセスの一覧 `(exe 名, 代表ウィンドウタイトル)`。
 /// フォアグラウンドになり得るプロセスだけ = ルールが実際に発火し得るものだけ。
 /// 先頭は現在フォアグラウンドのプロセス。
