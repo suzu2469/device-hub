@@ -242,6 +242,14 @@ pub mod section {
     pub const SYSTEM: &str = "system";
 }
 
+/// Logicool マウスの動作モード設定 (HID++ と G600 で共通の Choice)。
+/// ホストのあいだはベンダーソフト (G HUB 等) がボタンを処理し、本体の割り当ては出ない。
+pub mod onboard_mode {
+    pub const ID: &str = "onboard_mode";
+    pub const ONBOARD: i64 = 1;
+    pub const HOST: i64 = 2;
+}
+
 /// 汎用設定 1 件の宣言。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingSpec {

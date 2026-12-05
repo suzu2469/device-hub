@@ -674,8 +674,10 @@ impl DeviceDriver for HidppDriver {
                 return Ok(st);
             };
             let (act, prof) = self.load(on)?;
-            st.settings
-                .insert("onboard_mode".into(), SettingValue::Choice(act.mode as i64));
+            st.settings.insert(
+                onboard_mode::ID.into(),
+                SettingValue::Choice(act.mode as i64),
+            );
             // 対応表に無い値 (未初期化の 0xFF 等) は入れない — UI はその行を無効表示する。
             let ms = prof.report_rate_ms();
             if p.rate.as_ref().is_some_and(|r| r.ms.contains(&ms)) {
@@ -738,7 +740,7 @@ impl DeviceDriver for HidppDriver {
                         Ok(Touch::Rate)
                     })
                 }
-                "onboard_mode" => {
+                onboard_mode::ID => {
                     let on = p
                         .onboard
                         .as_ref()
@@ -1004,7 +1006,7 @@ fn build_caps(
     }
     c.settings.push(
         SettingSpec::choice(
-            "onboard_mode",
+            onboard_mode::ID,
             SYSTEM,
             "設定の保存先",
             vec![
@@ -1171,7 +1173,7 @@ mod tests {
         };
         let hz: Vec<i64> = options.iter().map(|o| o.value).collect();
         assert_eq!(hz, vec![125, 250, 500, 1000]);
-        assert!(c.setting("onboard_mode").is_some());
+        assert!(c.setting(onboard_mode::ID).is_some());
         let m = c.mouse.as_ref().unwrap();
         assert_eq!(
             (m.dpi_min, m.dpi_max, m.dpi_step, m.max_stages),

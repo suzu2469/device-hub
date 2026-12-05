@@ -86,10 +86,6 @@ impl Active {
     }
 }
 
-/// `onboard_mode` 設定の値 (HID++ ドライバと同じ: 1 = オンボード、2 = ホスト)。
-const MODE_ONBOARD: i64 = 1;
-const MODE_HOST: i64 = 2;
-
 /// 0xF0 の書き込み: DPI スロットを切り替える。ホストモードからも抜ける (実機確認)。
 fn slot_command(slot: u8) -> [u8; ACTIVE_LEN] {
     [ID_ACTIVE, 0x40 | (slot << 1), 0, 0]
@@ -459,12 +455,12 @@ pub fn caps() -> Capabilities {
     );
     c.settings.push(
         SettingSpec::choice(
-            "onboard_mode",
+            onboard_mode::ID,
             SYSTEM,
             "動作モード",
             vec![
-                ChoiceOpt::new(MODE_ONBOARD, "オンボード (本体の割り当て)"),
-                ChoiceOpt::new(MODE_HOST, "ホスト (G HUB が制御)"),
+                ChoiceOpt::new(onboard_mode::ONBOARD, "オンボード (本体の割り当て)"),
+                ChoiceOpt::new(onboard_mode::HOST, "ホスト (G HUB が制御)"),
             ],
         )
         .help(
@@ -532,8 +528,12 @@ pub fn state_of(act: Active, rep: &Report) -> DeviceState {
     if let Some(hz) = rate_hz(rep.rate_byte()) {
         settings.insert("polling".to_string(), SettingValue::Choice(hz));
     }
-    let mode = if act.host { MODE_HOST } else { MODE_ONBOARD };
-    settings.insert("onboard_mode".to_string(), SettingValue::Choice(mode));
+    let mode = if act.host {
+        onboard_mode::HOST
+    } else {
+        onboard_mode::ONBOARD
+    };
+    settings.insert(onboard_mode::ID.to_string(), SettingValue::Choice(mode));
     let stages = rep.stages();
     let pos = |slot: u8| stages.iter().position(|&(s, _)| s == slot as usize);
     let active_stage = pos(act.slot)
@@ -735,10 +735,10 @@ impl DeviceDriver for G600Driver {
                 // 切り替え先の既定 DPI スロットを有効にする (libratbag と同じ)。
                 return self.set_slot(self.report(*p)?.default_slot(), act.host);
             }
-            Change::Setting { id, value } if id == "onboard_mode" => {
+            Change::Setting { id, value } if id == onboard_mode::ID => {
                 return match value.as_choice() {
-                    MODE_ONBOARD => self.set(&slot_command(act.slot)),
-                    MODE_HOST => self.set(&HOST_COMMAND),
+                    onboard_mode::ONBOARD => self.set(&slot_command(act.slot)),
+                    onboard_mode::HOST => self.set(&HOST_COMMAND),
                     v => Err(HubError::Invalid(format!("動作モード {v}"))),
                 };
             }
@@ -1240,7 +1240,7 @@ mod tests {
         assert_eq!(c.lighting[0].brightness_max, 0, "明るさ調整なし");
         assert_eq!(c.lighting[0].speed_max, SPEED_MAX);
         assert!(!c.battery);
-        assert!(c.setting("onboard_mode").is_some());
+        assert!(c.setting(onboard_mode::ID).is_some());
     }
 
     #[test]
@@ -1248,9 +1248,9 @@ mod tests {
         let rep = measured(0);
         let mode = |host| {
             let act = Active { host, ..ACT0 };
-            state_of(act, &rep).settings["onboard_mode"].as_choice()
+            state_of(act, &rep).settings[onboard_mode::ID].as_choice()
         };
-        assert_eq!(mode(false), MODE_ONBOARD);
-        assert_eq!(mode(true), MODE_HOST);
+        assert_eq!(mode(false), onboard_mode::ONBOARD);
+        assert_eq!(mode(true), onboard_mode::HOST);
     }
 }
