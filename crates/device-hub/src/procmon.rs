@@ -92,6 +92,7 @@ pub fn foreground_app() -> Option<String> {
 
 /// マウスをホストモードにして、ボタンを自分で処理するベンダーソフトの exe 名 (小文字)。
 /// G HUB の本体とデバイス制御部、旧 LGS。常駐の更新サービス (lghub_updater) は数えない。
+#[cfg(windows)]
 const HOST_APPS: &[&str] = &["lghub.exe", "lghub_agent.exe", "lcore.exe"];
 
 /// ホストモードの持ち主 (`HOST_APPS`) が動いているか。プロセス一覧を取れないときは
