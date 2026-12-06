@@ -1,0 +1,79 @@
+name: Release
+
+# リリースを公開すると、そのタグをビルドして配布物 (Windows / macOS の zip と SHA256SUMS.txt)
+# をリリースのページに載せる。既存のリリースに載せ直すときは
+# Actions → Release → Run workflow でタグを指定する (同名のファイルは上書き)。
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 配布物を載せるリリースのタグ (例 v0.4.2-s)
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup show
+      - name: Release build
+        run: cargo build --release --locked -p device-hub -p devhub-obs
+      - name: Stage Windows distribution
+        run: ./scripts/package-windows.ps1
+      # アプリ一式 (OBS プラグイン入り) と、OBS プラグインだけの zip。
+      - name: Zip
+        run: |
+          7z a -tzip "out/device-hub-$env:TAG-windows-x64.zip" ./dist/*
+          7z a -tzip "out/devhub-obs-$env:TAG-plugin.zip" ./dist/devhub_obs/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: out/
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup show
+      - name: Build Device HUB.app
+        run: scripts/package-macos.sh
+      # ditto は .app の署名と拡張属性を保ったまま zip にする。
+      - name: Zip
+        run: |
+          mkdir out
+          ditto -c -k --keepParent "dist/Device HUB.app" "out/device-hub-$TAG-macos-arm64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: out/
+
+  publish:
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Upload to the release
+        working-directory: out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum *.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$TAG" *.zip SHA256SUMS.txt --clobber -R "$GITHUB_REPOSITORY"
