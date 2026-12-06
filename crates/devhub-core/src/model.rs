@@ -242,6 +242,81 @@ pub mod section {
     pub const SYSTEM: &str = "system";
 }
 
+/// Logicool マウスの動作モード設定 (HID++ と G600 で共通の Choice)。
+/// ホストのあいだはベンダーソフト (G HUB 等) がボタンを処理し、本体の割り当ては出ない。
+pub mod onboard_mode {
+    use super::{Change, DeviceState, SettingValue};
+
+    pub const ID: &str = "onboard_mode";
+    pub const ONBOARD: i64 = 1;
+    pub const HOST: i64 = 2;
+
+    /// 接続直後の状態に対する補正。ホストモードは G HUB などがボタンを処理している
+    /// あいだだけ意味があり、その持ち主がいなければ本体の割り当て (G600 の G9–G20 など) が
+    /// 一切出ない。G600 はホストモードを本体に覚えていて、電源が入るたびにホストで
+    /// 立ち上がる (実測、PROTOCOL_NOTES §7.6)。持ち主が動いていなければオンボードへ戻す
+    /// 変更を返す。`host_app_running` はホストモードのときだけ呼ぶ。
+    pub fn orphan_host_fix(
+        st: &DeviceState,
+        host_app_running: impl FnOnce() -> bool,
+    ) -> Option<Change> {
+        let host = st.settings.get(ID)?.as_choice() == HOST;
+        (host && !host_app_running()).then(|| Change::Setting {
+            id: ID.to_string(),
+            value: SettingValue::Choice(ONBOARD),
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::model::ProfileState;
+
+        fn state(mode: Option<i64>) -> DeviceState {
+            DeviceState {
+                profile: ProfileState {
+                    active: 0,
+                    names: vec![],
+                },
+                settings: mode
+                    .map(|m| (ID.to_string(), SettingValue::Choice(m)))
+                    .into_iter()
+                    .collect(),
+                mouse: None,
+                keyboard: None,
+                lighting: Default::default(),
+                peq: None,
+            }
+        }
+
+        #[test]
+        fn host_mode_without_its_app_goes_back_to_onboard() {
+            assert_eq!(
+                orphan_host_fix(&state(Some(HOST)), || false),
+                Some(Change::Setting {
+                    id: ID.to_string(),
+                    value: SettingValue::Choice(ONBOARD),
+                })
+            );
+        }
+
+        #[test]
+        fn host_mode_is_left_to_a_running_host_app() {
+            assert_eq!(orphan_host_fix(&state(Some(HOST)), || true), None);
+        }
+
+        #[test]
+        fn onboard_or_unknown_mode_is_left_alone_without_listing_processes() {
+            for st in [state(Some(ONBOARD)), state(None)] {
+                assert_eq!(
+                    orphan_host_fix(&st, || panic!("プロセス一覧は要らない")),
+                    None
+                );
+            }
+        }
+    }
+}
+
 /// 汎用設定 1 件の宣言。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingSpec {
