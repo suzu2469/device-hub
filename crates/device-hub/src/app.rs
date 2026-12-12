@@ -511,7 +511,7 @@ impl Shell {
         })
         .detach();
 
-        // 定期: 列挙 (2 秒) とバッテリー (30 秒)。
+        // 定期: 列挙とホストモードの見張り (2 秒)、バッテリー (30 秒)。
         cx.spawn(async move |this: WeakEntity<Shell>, cx: &mut AsyncApp| {
             let mut ticks = 0u32;
             loop {
@@ -522,6 +522,7 @@ impl Shell {
                 let alive = this
                     .update(cx, |this, cx| {
                         this.hub.scan();
+                        this.hub.watch_host_mode();
                         if ticks.is_multiple_of(15) {
                             this.hub.poll_battery();
                         }
