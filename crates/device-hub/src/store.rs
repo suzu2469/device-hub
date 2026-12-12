@@ -129,6 +129,8 @@ enum Job {
         file: Option<PathBuf>,
     },
     Battery,
+    /// 本体側の変化を問い合わせる (`poll_changed`)。変わっていれば読み直させる。
+    Probe,
     Travel(bool),
     /// 実測レポートレートを 1 回取る。
     PollRate,
@@ -196,6 +198,11 @@ pub struct Session {
     /// 実測の input report レート。Raw Input で計測、UI が定期的に取得。
     /// 平均 Hz・区間レート・ピーク・間隔統計・移動量上限を含む (docs/POLLING_RATE.md)。
     pub poll: Option<rawinput::PollStats>,
+    /// このセッションでユーザー (かプリセット) が `onboard_mode` をホストにした —
+    /// ホストモードの見張りはこのデバイスをオンボードへ戻さない。
+    host_by_user: bool,
+    /// オンボードへ戻したことをトーストで知らせた (セッションに 1 回だけ)。
+    host_fix_told: bool,
     tx: Sender<Job>,
 }
 
@@ -226,6 +233,8 @@ pub struct Hub {
     fw_pending: HashSet<DeviceId>,
     out: UnboundedSender<Msg>,
     scanning: Arc<AtomicBool>,
+    /// ホストモードの持ち主 (G HUB など) が動いているか (テストで差し替える)。
+    host_app_running: fn() -> bool,
 }
 
 /// 実機バックエンドを開く。`DEVHUB_DEMO=1` か、実機が開けなければデモ。
@@ -261,6 +270,7 @@ impl Hub {
             fw_pending: HashSet::new(),
             out,
             scanning: Arc::new(AtomicBool::new(false)),
+            host_app_running: crate::procmon::host_app_running,
         }
     }
 
@@ -356,6 +366,8 @@ impl Hub {
                 read_seq: 0,
                 pending_changes: VecDeque::new(),
                 poll: None,
+                host_by_user: false,
+                host_fix_told: false,
                 tx,
             },
         );
@@ -369,6 +381,11 @@ impl Hub {
         // 構成切替+再読の最中は編集を受け付けない (UI 側でもガードする)。
         if s.switching_profile {
             return;
+        }
+        if let Change::Setting { id: sid, value } = &change {
+            if sid == onboard_mode::ID {
+                s.host_by_user = value.as_choice() == onboard_mode::HOST;
+            }
         }
         if let Change::Profile(p) = change {
             // 構成切替は専用ジョブ — 切替と全読み直しが終わるまで状態を変えない。
@@ -455,6 +472,36 @@ impl Hub {
             let has_battery = s.caps.as_ref().is_some_and(|c| c.battery);
             if s.ready() && (has_battery || s.info.battery.is_some()) {
                 let _ = s.tx.send(Job::Battery);
+            }
+        }
+    }
+
+    /// ホストモードの見張り (UI が `SCAN_EVERY` ごとに呼ぶ)。ホストモードの持ち主 (G HUB など)
+    /// が動いていないあいだ、`onboard_mode` を持つデバイスについて、読んである状態が
+    /// ホストモード (持ち主が終了した等) なら読み直し、そうでなければ `poll_changed` で
+    /// 本体側の変化を問い合わせる (変わっていれば `HubEvent::StateChanged` で読み直す)。
+    /// 読み直した状態がホストモードなら `Msg::State` がオンボードへ戻す。G600 はほかの
+    /// プログラムにも黙ってホストモードへ入れられる (PROTOCOL_NOTES §7.6)。持ち主が
+    /// 動いているあいだは問い合わせない — 持ち主が本体へ書いている最中に読むと壊れる機種が
+    /// ある (G600、§7.4)。
+    pub fn watch_host_mode(&mut self) {
+        let watched = |s: &Session| {
+            s.ready()
+                && !s.host_by_user
+                && s.pending == 0
+                && s.running.is_none()
+                && s.caps
+                    .as_ref()
+                    .is_some_and(|c| c.setting(onboard_mode::ID).is_some())
+        };
+        if !self.sessions.values().any(watched) || (self.host_app_running)() {
+            return;
+        }
+        for s in self.sessions.values_mut().filter(|s| watched(s)) {
+            if s.state.as_ref().is_some_and(onboard_mode::is_host) {
+                send_read(s);
+            } else {
+                let _ = s.tx.send(Job::Probe);
             }
         }
     }
@@ -720,6 +767,7 @@ impl Hub {
                 None
             }
             Msg::State { id, gen, state } => {
+                let host_app_running = self.host_app_running;
                 let s = self.sessions.get_mut(&id)?;
                 // この読み込みの発行より後に投入した未確定の変更を重ねる — 古い
                 // 読み出しで楽観的な変更を巻き戻さない (それらはまだ実行中)。
@@ -731,22 +779,29 @@ impl Hub {
                         apply_local(&mut st, c);
                     }
                 }
-                // 接続 (セッション作成) 後の最初の読み込みだけで判定する。
-                let fix = if s.state.is_none() {
-                    onboard_mode::orphan_host_fix(&st, crate::procmon::host_app_running)
-                } else {
+                // 持ち主のいないホストモードはオンボードへ戻す。接続直後だけでなく毎回見る
+                // (ほかのプログラムが後からホストモードへ入れることがある — PROTOCOL_NOTES §7.6)。
+                // ユーザーが自分でホストを選んだセッションでは戻さない。
+                let fix = if s.host_by_user {
                     None
+                } else {
+                    onboard_mode::orphan_host_fix(&st, host_app_running)
                 };
                 s.state = Some(st);
                 s.status = Status::Ready;
                 let name = s.info.name.clone();
                 let notify = std::mem::take(&mut s.read_notify);
                 if let Some(c) = fix {
+                    let told = std::mem::replace(&mut s.host_fix_told, true);
                     self.apply(&id, c);
-                    return Some((
-                        format!("{name} をオンボードモードに戻しました (G HUB が起動していないため)"),
-                        false,
-                    ));
+                    if !told {
+                        return Some((
+                            format!(
+                                "{name} をオンボードモードに戻しました (G HUB が起動していないため)"
+                            ),
+                            false,
+                        ));
+                    }
                 }
                 notify.then(|| (format!("{name} の設定を読み込みました"), false))
             }
@@ -1007,6 +1062,7 @@ fn coalesce_jobs(jobs: impl IntoIterator<Item = Job>) -> (Vec<Job>, usize) {
                 true
             }
             (Some(Job::DirectDrive { .. }), Job::DirectDrive { .. }) => true,
+            (Some(Job::Probe), Job::Probe) => true,
             _ => false,
         };
         if replace {
@@ -1176,6 +1232,11 @@ fn worker(
                         id: id.clone(),
                         battery: b,
                     }),
+                    _ => true,
+                },
+                // 失敗 (抜かれた等) は黙って捨てる — 2 秒ごとに来るのでトーストを出さない。
+                Job::Probe => match driver.as_ref().map(|d| d.poll_changed()) {
+                    Some(Ok(true)) => send(Msg::Event(HubEvent::StateChanged(id.clone()))),
                     _ => true,
                 },
                 Job::PollRate => {
@@ -1988,6 +2049,95 @@ mod worker_queue_tests {
                 .names[0],
             "RENAMED"
         );
+    }
+
+    fn mode(v: i64) -> Change {
+        Change::Setting {
+            id: onboard_mode::ID.into(),
+            value: SettingValue::Choice(v),
+        }
+    }
+
+    /// デモの G600 を開いて読み込みまで待つ。ホストモードの持ち主 (G HUB) は動いていない扱い。
+    fn open_demo_g600() -> (
+        Hub,
+        futures::channel::mpsc::UnboundedReceiver<Msg>,
+        DeviceId,
+    ) {
+        let backend: Arc<dyn HubBackend> = Arc::new(devhub_core::demo::DemoHub::new());
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<Msg>();
+        let mut hub = Hub::new(backend, tx);
+        hub.host_app_running = || false;
+        hub.scan();
+        let id = DeviceId("demo:g600".into());
+        assert!(drain_until(
+            &mut hub,
+            &mut rx,
+            Duration::from_secs(5),
+            |h| h.session(&id).is_some_and(|s| s.ready())
+        ));
+        (hub, rx, id)
+    }
+
+    #[test]
+    fn host_mode_set_later_by_another_program_goes_back_to_onboard() {
+        // 接続直後はオンボードでも、あとからほかのプログラム (Dynamic Lighting のサービス等) が
+        // ホストモードへ入れたら、見張りが気づいてオンボードへ戻す。
+        let (mut hub, mut rx, id) = open_demo_g600();
+        let driver = hub.backend.driver(&id).unwrap();
+        driver.apply(&mode(onboard_mode::HOST)).unwrap();
+        hub.watch_host_mode();
+        assert!(
+            drain_until(&mut hub, &mut rx, Duration::from_secs(5), |h| h
+                .session(&id)
+                .is_some_and(|s| s.host_fix_told && s.pending == 0)),
+            "ホストモードに気づかなかった"
+        );
+        let s = hub.session(&id).unwrap();
+        assert!(!s.state.as_ref().is_some_and(onboard_mode::is_host));
+        assert!(
+            !onboard_mode::is_host(&driver.read().unwrap()),
+            "本体がオンボードに戻っていない"
+        );
+    }
+
+    #[test]
+    fn host_mode_chosen_by_the_user_is_kept() {
+        let (mut hub, mut rx, id) = open_demo_g600();
+        hub.apply(&id, mode(onboard_mode::HOST));
+        assert!(drain_until(
+            &mut hub,
+            &mut rx,
+            Duration::from_secs(5),
+            |h| h.session(&id).is_some_and(|s| s.pending == 0)
+        ));
+        hub.watch_host_mode();
+        hub.reload(&id);
+        drain_until(&mut hub, &mut rx, Duration::from_millis(800), |_| false);
+        let s = hub.session(&id).unwrap();
+        assert!(s.state.as_ref().is_some_and(onboard_mode::is_host));
+        assert!(!s.host_fix_told);
+        let st = hub.backend.driver(&id).unwrap().read().unwrap();
+        assert!(
+            onboard_mode::is_host(&st),
+            "ユーザーの選んだホストモードを戻した"
+        );
+    }
+
+    #[test]
+    fn host_mode_is_left_to_its_running_app() {
+        // G HUB が動いているあいだは問い合わせも補正もしない。
+        let (mut hub, mut rx, id) = open_demo_g600();
+        hub.host_app_running = || true;
+        let driver = hub.backend.driver(&id).unwrap();
+        driver.apply(&mode(onboard_mode::HOST)).unwrap();
+        hub.watch_host_mode();
+        hub.reload(&id);
+        drain_until(&mut hub, &mut rx, Duration::from_millis(800), |_| false);
+        let s = hub.session(&id).unwrap();
+        assert!(s.state.as_ref().is_some_and(onboard_mode::is_host));
+        assert!(!s.host_fix_told);
+        assert!(onboard_mode::is_host(&driver.read().unwrap()));
     }
 
     #[test]
