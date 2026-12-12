@@ -11,6 +11,8 @@
 //! - ボタンは 20 個 × 2 レイヤー (通常 / G-shift)。UI には 40 スロットとして並べる
 //!   (0..20 = 通常、20..40 = G-shift 側)。
 //! - 機能の問い合わせは無いので caps は固定。
+//! - 本体は 0xF0 の変化 (ほかのプログラムがホストモードへ入れた・本体のボタンでプロファイルを
+//!   切り替えた等) を知らせないので、`poll_changed` で 0xF0 を前回の `read` と読み比べる。
 
 use devhub_core::backend::*;
 use devhub_core::model::*;
@@ -643,6 +645,8 @@ impl Link {
 pub struct G600Driver {
     link: Mutex<Link>,
     info: DeviceInfo,
+    /// 最後の `read` で読んだ 0xF0 の値 (`poll_changed` の比較元)。
+    seen: Mutex<Option<u8>>,
 }
 
 /// ドライバを作る (I/O はしない。有線なので休眠の扱いも無い)。
@@ -656,6 +660,7 @@ pub fn open(dev: hidapi::HidDevice, info: DeviceInfo) -> G600Driver {
             supported: true,
             ..info
         },
+        seen: Mutex::new(None),
     }
 }
 
@@ -720,8 +725,17 @@ impl DeviceDriver for G600Driver {
     }
 
     fn read(&self) -> HubResult<DeviceState> {
-        let act = self.active()?;
-        Ok(state_of(act, &self.report(act.profile)?))
+        let raw = self.get(ID_ACTIVE, ACTIVE_LEN)?;
+        let act = Active::parse(&raw)?;
+        let st = state_of(act, &self.report(act.profile)?);
+        *lock(&self.seen) = Some(raw[1]);
+        Ok(st)
+    }
+
+    /// 0xF0 (モード・プロファイル・DPI スロット) が前回の `read` から変わったか。
+    fn poll_changed(&self) -> HubResult<bool> {
+        let now = self.get(ID_ACTIVE, ACTIVE_LEN)?[1];
+        Ok(lock(&self.seen).is_some_and(|seen| seen != now))
     }
 
     fn apply(&self, change: &Change) -> HubResult<()> {
