@@ -11,6 +11,7 @@ use crate::model::*;
 use crate::registry;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -125,6 +126,8 @@ pub struct DemoDriver {
     /// 一度も触っていない構成を開いたときの初期値。
     factory: DeviceState,
     born: Instant,
+    /// 前回の `read` のあとに `apply` されたか (`poll_changed` 用)。
+    changed: AtomicBool,
 }
 
 impl DemoDriver {
@@ -166,6 +169,7 @@ impl DemoDriver {
             saved: Mutex::new(Default::default()),
             factory: state,
             born: Instant::now(),
+            changed: AtomicBool::new(false),
         }
     }
 
@@ -196,6 +200,7 @@ impl DemoDriver {
             saved: Mutex::new(Default::default()),
             factory: state,
             born: Instant::now(),
+            changed: AtomicBool::new(false),
         }
     }
 
@@ -232,6 +237,7 @@ impl DemoDriver {
             factory: state,
             caps,
             born: Instant::now(),
+            changed: AtomicBool::new(false),
         }
     }
 
@@ -261,6 +267,7 @@ impl DemoDriver {
             factory: dac_state(&caps),
             caps,
             born: Instant::now(),
+            changed: AtomicBool::new(false),
         }
     }
 
@@ -292,6 +299,7 @@ impl DemoDriver {
             saved: Mutex::new(Default::default()),
             factory: state,
             born: Instant::now(),
+            changed: AtomicBool::new(false),
         }
     }
 }
@@ -307,12 +315,19 @@ impl DeviceDriver for DemoDriver {
 
     fn read(&self) -> HubResult<DeviceState> {
         std::thread::sleep(std::time::Duration::from_millis(120));
+        self.changed.store(false, Ordering::SeqCst);
         Ok(self.state.lock().unwrap_or_else(|p| p.into_inner()).clone())
+    }
+
+    /// 前回の `read` のあとに `apply` されたか (ほかのプログラムが書いた見立て)。
+    fn poll_changed(&self) -> HubResult<bool> {
+        Ok(self.changed.load(Ordering::SeqCst))
     }
 
     fn apply(&self, change: &Change) -> HubResult<()> {
         // 実機の HID 往復っぽい遅延。
         std::thread::sleep(std::time::Duration::from_millis(12));
+        self.changed.store(true, Ordering::SeqCst);
         let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
         match change.clone() {
             Change::Setting { id, value } => {
@@ -1667,6 +1682,21 @@ fn g600_caps() -> Capabilities {
         )
         .help("マウスの報告頻度 (Hz)。現在のプロファイルに保存します"),
     );
+    c.settings.push(
+        SettingSpec::choice(
+            onboard_mode::ID,
+            section::SYSTEM,
+            "動作モード",
+            opts(&[
+                (onboard_mode::ONBOARD, "オンボード (本体の割り当て)"),
+                (onboard_mode::HOST, "ホスト (G HUB が制御)"),
+            ]),
+        )
+        .help(
+            "ホストのあいだ G9–G20 などのキー割り当ては G HUB が処理するので、\
+             G HUB を閉じていると反応しません。このアプリだけで使うならオンボードにします",
+        ),
+    );
     c.mouse = Some(MouseCaps {
         dpi_min: 200,
         dpi_max: 8200,
@@ -1746,7 +1776,13 @@ fn g600_state() -> DeviceState {
             active: 0,
             names: vec![String::new(); 3],
         },
-        settings: BTreeMap::from([("polling".to_string(), SettingValue::Choice(1000))]),
+        settings: BTreeMap::from([
+            ("polling".to_string(), SettingValue::Choice(1000)),
+            (
+                onboard_mode::ID.to_string(),
+                SettingValue::Choice(onboard_mode::ONBOARD),
+            ),
+        ]),
         mouse: Some(MouseState {
             stages: [800, 1200, 1600, 3200]
                 .iter()

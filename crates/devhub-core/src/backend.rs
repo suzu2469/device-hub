@@ -125,6 +125,16 @@ pub trait DeviceDriver: Send + Sync {
     /// 失敗時 UI はトーストを出し、`read` で読み直して表示を実機に合わせる。
     fn apply(&self, change: &Change) -> HubResult<()>;
 
+    /// 本体側の状態が前回の `read` から変わったか。本体が知らせずに状態を変えるデバイス
+    /// (ほかのプログラムがモードを切り替える等) 向けの軽い問い合わせで、true なら UI が
+    /// `read` し直す。UI は `onboard_mode` 設定を持つデバイスにだけ、ホストモードの持ち主
+    /// (G HUB など) が動いていないあいだ `SCAN_EVERY` ごとに呼ぶ — 持ち主が本体へ書いて
+    /// いる最中に読むと壊れる機種がある (G600、docs/PROTOCOL_NOTES.md §7.4)。
+    /// 既定は問い合わせず false。
+    fn poll_changed(&self) -> HubResult<bool> {
+        Ok(false)
+    }
+
     /// `ActionSpec` の実行。`file` は `ActionSpec::file` が Some のとき選ばれたパス。
     fn run_action(&self, id: &str, file: Option<&Path>) -> HubResult<ActionOutcome> {
         let _ = (id, file);

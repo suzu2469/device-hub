@@ -251,17 +251,22 @@ pub mod onboard_mode {
     pub const ONBOARD: i64 = 1;
     pub const HOST: i64 = 2;
 
-    /// 接続直後の状態に対する補正。ホストモードは G HUB などがボタンを処理している
-    /// あいだだけ意味があり、その持ち主がいなければ本体の割り当て (G600 の G9–G20 など) が
-    /// 一切出ない。G600 はホストモードを本体に覚えていて、電源が入るたびにホストで
-    /// 立ち上がる (実測、PROTOCOL_NOTES §7.6)。持ち主が動いていなければオンボードへ戻す
-    /// 変更を返す。`host_app_running` はホストモードのときだけ呼ぶ。
+    /// ホストモードか (設定が無いデバイスは false)。
+    pub fn is_host(st: &DeviceState) -> bool {
+        st.settings.get(ID).is_some_and(|v| v.as_choice() == HOST)
+    }
+
+    /// ホストモードの補正。ホストモードは G HUB などがボタンを処理しているあいだだけ
+    /// 意味があり、その持ち主がいなければ本体の割り当て (G600 の G9–G20 など) が一切出ない。
+    /// G600 は持ち主でないプログラムにもホストモードへ入れられる (Windows の Dynamic Lighting
+    /// を中継する Logicool のサービスと推測、PROTOCOL_NOTES §7.6) ので、接続直後だけでなく
+    /// 読み直すたびに見る。持ち主が動いていなければオンボードへ戻す変更を返す。
+    /// `host_app_running` はホストモードのときだけ呼ぶ。
     pub fn orphan_host_fix(
         st: &DeviceState,
         host_app_running: impl FnOnce() -> bool,
     ) -> Option<Change> {
-        let host = st.settings.get(ID)?.as_choice() == HOST;
-        (host && !host_app_running()).then(|| Change::Setting {
+        (is_host(st) && !host_app_running()).then(|| Change::Setting {
             id: ID.to_string(),
             value: SettingValue::Choice(ONBOARD),
         })
@@ -313,6 +318,13 @@ pub mod onboard_mode {
                     None
                 );
             }
+        }
+
+        #[test]
+        fn only_the_host_value_counts_as_host_mode() {
+            assert!(is_host(&state(Some(HOST))));
+            assert!(!is_host(&state(Some(ONBOARD))));
+            assert!(!is_host(&state(None)), "設定の無いデバイス");
         }
     }
 }
